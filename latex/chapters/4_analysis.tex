@@ -1,0 +1,915 @@
+This chapter builds upon the architectural and permission model described in \autoref{chap:browsersAndExtensions}
+and provides a security-oriented analysis of browser extensions. While the previous
+chapter focused on how extensions are structured and how permissions are enforced,
+this chapter examines how these design choices translate into a practical attack
+surface, approaching extension-related threats from three complementary perspectives:
+the general attack surface introduced by the extension model, real-world incidents and
+case studies, and common implementation-level vulnerabilities.
+
+
+\section{Chromium Extension Permission Model}
+As seen in \autoref{sec:mv3_delegation}, the permission model adopted by Chromium-based browsers is the foundational security
+mechanism governing the execution of browser extensions. It is primarily a
+\textit{declarative, manifest-driven model}, whereby extensions explicitly declare
+required privileges in a structured configuration file
+(\texttt{manifest.json})\cite{ChromepermissionsAPI, DeclarePermissionsChrome}. This
+enforces a coarse-grained least-privilege model: capabilities are granted by the
+browser at installation time or during runtime, and subsequently enforced through
+internal permission checks embedded in the extension execution environment.
+
+At a high level, extensions operate outside the trust boundary of both web content
+and, to a large extent, browser internals. Consequently, all operations involving
+sensitive resources---including access to browsing data, manipulation of web pages,
+interception of network traffic, or interaction with browser tabs---must be mediated
+through controlled application programming interfaces (APIs). These APIs are exposed
+via the \texttt{chrome.*}\cite{APIReferenceChrome} (or \texttt{browser.*}\cite{BackgroundFirefoxSource}) namespace and are subject to runtime
+permission validation.
+\emptyline
+Within this model, permissions fall into three broad categories. \textit{Host
+permissions} define the web origins an extension may access, determining the scope of
+content visibility and interaction. \textit{API permissions} regulate access to
+privileged browser functionalities, such as tab management, storage, cookie access,
+and scripting. \textit{Runtime and optional permissions} allow certain privileges to be
+requested dynamically---a pattern formalised in Manifest V3 to support more granular,
+context-dependent authorisation. The distinctions between these categories, and the
+security implications of the transition from Manifest V2 to Manifest V3, are examined
+in detail in the following subsections.
+
+A key property of this architecture is the strict separation between \textit{data
+scope} and \textit{capability scope}. Host permissions constrain \textit{where} an
+extension may operate; API permissions constrain \textit{what} it may do within the
+browser environment. This separation does not, however, imply strong isolation. Once
+granted, permissions are persistent and broadly applicable within their defined scope.
+Enforcement relies on runtime checks rather than sandboxed execution or cryptographic
+isolation.
+\emptyline
+From a security perspective, this architecture produces a \textit{privilege
+amplification effect}. Because extensions operate with elevated and persistent
+permissions, even minor implementation flaws can carry disproportionate consequences.
+Vulnerabilities such as script injection, unsafe message handling, or DOM-based XSS
+become substantially more impactful when combined with broad host or API permissions.
+This interplay between declared privileges and runtime behavior forms the basis for
+the attack surface analysis presented in the following sections.
+
+\subsection{Manifest-based permission system}
+In Chromium-based browsers, the extension permission model is implemented through a
+declarative configuration file known as \texttt{manifest.json}. This file acts as the
+authoritative specification of an extension's identity, capabilities, and required
+privileges. It is processed at installation time by the browser, which parses and
+validates the declared fields before assigning the corresponding permissions to the
+extension runtime environment.
+
+The manifest therefore represents the \textit{trust contract} between the extension
+and the browser. Any capability available to the extension must be explicitly declared
+within this file; no implicit privilege escalation paths exist within the intended
+design. Consequently, the manifest becomes the primary enforcement boundary for access
+control decisions.
+
+A simplified representation of a Manifest V3 permission declaration\cite{ManifestFileFormat} is shown below:
+
+\begin{minted}{json}
+{
+  "manifest_version": 3,
+  "name": "Example Extension",
+  "version": "1.0",
+
+  "permissions": [
+    "storage",
+    "tabs",
+    "scripting"
+  ],
+
+  "host_permissions": [
+    "https://*.example.com/*"
+  ],
+
+  "background": {
+    "service_worker": "background.js"
+  }
+}
+\end{minted}
+
+The \texttt{permissions} field specifies access to privileged browser APIs, while \newline
+\code{host_permissions} defines the web origins the extension is authorised to
+interact with. This distinction reflects the separation between \textit{API-level
+privileges} and \textit{origin-level access}, both of which are required for many
+common extension functionalities.
+
+During installation, the browser consolidates these declarations into an internal
+permission state for the extension. This state is then enforced at runtime through API
+gating: any invocation of a privileged API is checked against the granted permission
+set. Calls that require a capability not present in that set are denied. Content
+injection and web page interaction are likewise restricted to the declared host
+permission scope.
+\emptyline
+Despite these constraints, the manifest-based model remains fundamentally static and
+declarative. Permissions are typically granted at installation time and persist for the
+lifetime of the extension unless explicitly revoked by the user. This persistence
+produces a long-lived privilege state, which amplifies the security impact of any
+subsequent vulnerability in the extension's implementation. The specific constraints
+introduced by Manifest V3 are examined in \autoref{sec:mv2_mv3}.
+
+The manifest is therefore not merely a configuration artifact, but a central element
+in the extension threat model. It defines the upper bound of an extension's
+capabilities and, by extension, determines the potential severity of any exploitation
+scenario arising from code-level vulnerabilities.
+
+
+\subsection{Host permissions and content access model}
+Host permissions define which web origins an extension may access and interact with.
+In Chromium-based browsers, these permissions are expressed as URL match patterns
+within the \code{host_permissions}\cite{HostPermissionsChrome} field of the manifest\footnote{The same principle applies to Mozilla Firefox. WebExtensions use the \code{host_permissions} manifest field to specify the origins to which an extension may request privileged access, providing functionality largely equivalent to that of Chromium-based browsers \cite{2026Host_permissionsMozillaMDN}.}.
+They govern whether an extension may inject scripts into web pages, read or modify page content, or interact
+with network-bound resources associated with specific domains. Common pattern syntax
+and their associated security implications are summarised in
+\autoref{tab:host-permissions}.
+
+Unlike API permissions, which control access to browser-provided functionality, host
+permissions operate at the level of web content access. They thus define the spatial
+scope of an extension's interaction with the web.
+\emptyline
+From an execution perspective, host permissions are primarily enforced in relation to
+\textit{content scripts}. Content scripts are JavaScript modules injected into web
+pages, where they execute in an isolated JavaScript context known as an ``isolated
+world''. This isolation prevents direct access to the page's JavaScript environment
+while still permitting interaction with the Document Object Model (DOM).
+
+Despite this isolation boundary, content scripts retain the ability to read and modify
+the DOM of the host page. This creates a controlled but powerful interaction channel
+between the extension and untrusted web content. The effective security boundary is
+therefore not the JavaScript runtime itself, but the combination of origin matching
+and DOM mediation.
+\emptyline
+Host permissions are evaluated at injection time and determine whether a content
+script may execute in a given page context. If the current origin matches the declared
+host patterns, the browser permits script injection and grants the content script
+access to the page's DOM. Otherwise, the extension remains inactive in that context.
+
+This introduces a notable security implication: once host permissions are granted,
+any page within the allowed scope becomes a potential input source for the extension.
+All DOM content within those pages must therefore be treated as untrusted from the
+perspective of extension logic. This includes user-generated content, dynamically
+injected scripts, and third-party embedded resources.
+\emptyline
+Host permissions also interact directly with other privilege classes, particularly API
+permissions. When combined with scripting privileges or messaging APIs, host access
+can enable the extraction, modification, or exfiltration of sensitive information
+displayed within web applications. This effectively expands the extension's
+operational boundary beyond the browser's same-origin policy, which governs web pages
+but does not apply to extensions operating under elevated privileges.
+
+From a security standpoint, host permissions are therefore a primary determinant of
+an extension's impact radius. Broadly defined host patterns increase the attack
+surface by extending the set of contexts in which vulnerable extension logic may
+execute. Conversely, restrictive host declarations reduce exposure to malicious or
+compromised web content, at the cost of functionality.
+\emptyline
+The host permission model thus establishes the bridge between extension logic and
+external web environments, and constitutes a central component in understanding how
+content-based attacks propagate into extension execution contexts.
+
+\begin{table}[!htbp]
+\centering
+\small
+\renewcommand{\arraystretch}{1.25}
+\setlength{\tabcolsep}{8pt}
+\begin{tabularx}{\textwidth}{@{}p{5cm}XX@{}}
+\toprule
+\textbf{Pattern} & \textbf{Matched origins} & \textbf{Security implication} \\
+\midrule
+
+\multicolumn{3}{@{}l@{}}{\textbf{Domain-scoped patterns}} \\
+\cmidrule(l){1-3}
+\texttt{https://example.com/*} &
+  All paths on a single domain over HTTPS &
+  Minimal scope; limits exposure to one origin \\
+\texttt{https://*.example.com/*} &
+  All subdomains and paths under a domain &
+  Extends access to all subdomains, including any that may host sensitive or admin interfaces \\
+\texttt{https://*.example.com/app/*} &
+  All subdomains, restricted to a specific path prefix &
+  Reduces scope compared to full wildcard; still covers all subdomains \\
+\addlinespace[2pt]
+
+\multicolumn{3}{@{}l@{}}{\textbf{Broad and unrestricted patterns}} \\
+\cmidrule(l){1-3}
+\texttt{https://*/*} &
+  All origins over HTTPS &
+  Grants content script access to every HTTPS page visited by the user \\
+\texttt{http://*/*} &
+  All origins over HTTP &
+  Same as above; additionally exposes unencrypted traffic contexts \\
+\code{<all_urls>} &
+  All URLs across all schemes and origins &
+  Maximum possible host scope; highest attack surface; user warned at installation \\
+\addlinespace[2pt]
+
+\multicolumn{3}{@{}l@{}}{\textbf{Scheme-specific patterns}} \\
+\cmidrule(l){1-3}
+\texttt{*://example.com/*} &
+  A single domain over both HTTP and HTTPS &
+  Includes unencrypted HTTP contexts for the targeted domain \\
+\texttt{file:///*} &
+  Local filesystem pages &
+  Access to local files; disabled by default unless explicitly enabled by the user \\
+
+\bottomrule
+\end{tabularx}
+\caption{Common host permission match patterns, their matched origins, and associated security implications.}
+\label{tab:host-permissions}
+\end{table}
+
+\subsection{API permissions and capability scope}\label{sec:APIpermissions}
+API permissions define the privileged browser functionalities an extension may invoke.
+Unlike host permissions, which constrain the web origins an extension may access, API
+permissions determine the operational capabilities available within the extension
+runtime. Together, these two permission classes form the \textit{capability layer} of
+the extension security model.
+\noindent
+In Chromium-based browsers, API permissions are declared explicitly in the
+\texttt{permissions} field of the manifest. Each entry corresponds to access rights
+over a specific class of browser functionality exposed through the extension API
+surface, spanning data access, browser control, and network interception. The
+principal permissions, their exposed capabilities, and representative abuse scenarios
+are summarised in \autoref{tab:permission-risk-matrix}.
+\emptyline
+From a security perspective, API permissions can be interpreted as \textit{privilege
+grants over internal browser state}. Among the most security-relevant capabilities is
+the \texttt{scripting} permission, which enables programmatic injection and execution
+of JavaScript in web page contexts. When combined with appropriate host permissions,
+this effectively grants the extension the ability to execute arbitrary logic within
+the context of trusted web applications, substantially expanding its attack surface.
+
+The fundamental model is capability-centric: once an API permission is granted, the
+extension is assumed to use that capability correctly. The browser enforces access
+control at the point of API invocation but does not constrain the internal logic the
+extension executes after access is granted.
+
+This produces a property often described as \textit{post-permission trust}: the
+browser assumes correct usage of granted capabilities. Any vulnerability within
+extension code---such as improper input validation, unsafe message handling, or
+injection flaws---therefore operates within the full privilege scope of those granted
+APIs. The evolution of specific API constraints across manifest versions is discussed
+in \autoref{sec:mv2_mv3}.
+\emptyline
+The interaction between API and host permissions is particularly significant. Host
+permissions define where an extension can operate; API permissions define what it can
+extract, modify, or control within those contexts. Together, these two classes
+effectively determine the total compromise potential of an extension.
+
+API permissions thus represent the operational core of the extension permission model,
+and constitute a critical factor in assessing the severity of implementation-level
+vulnerabilities discussed in subsequent sections.
+
+\clearpage
+\begin{table}[!htbp]
+\centering
+\small
+\renewcommand{\arraystretch}{1.25}
+\setlength{\tabcolsep}{8pt}
+\begin{tabularx}{\textwidth}{@{}p{4cm}p{4.5cm}X@{}}
+\toprule
+\textbf{Permission} &
+\textbf{Exposed capability} &
+\textbf{Representative abuse scenario} \\
+\midrule
+
+\multicolumn{3}{@{}l@{}}{\textbf{Data access and user tracking}} \\
+\cmidrule(l){1-3}
+
+\texttt{cookies} &
+  Read/write HTTP cookies for permitted domains &
+  Session hijacking via cookie theft; bypass of MFA on targeted domains \\
+
+\texttt{history} &
+  Access full browsing history with timestamps &
+  Behavioural profiling; reconstruction of user navigation patterns \\
+
+\texttt{storage} &
+  Read/write extension-managed persistent storage &
+  Exfiltration of cached credentials, tokens, or sensitive extension data \\
+
+\addlinespace[2pt]
+\multicolumn{3}{@{}l@{}}{\textbf{Browser monitoring and manipulation}} \\
+\cmidrule(l){1-3}
+
+\texttt{tabs} &
+  Inspect and manipulate open tabs and metadata &
+  Continuous browsing surveillance; redirection to phishing or malicious pages \\
+
+\texttt{scripting} &
+  Inject and execute JavaScript in page contexts &
+  Arbitrary code execution within trusted web applications when combined with
+  host permissions \\
+
+\addlinespace[2pt]
+\multicolumn{3}{@{}l@{}}{\textbf{Network-level control}} \\
+\cmidrule(l){1-3}
+
+\texttt{webRequest} (MV2) &
+  Intercept and modify network requests in real time &
+  Traffic inspection, credential interception, and response tampering \\
+
+\texttt{declarativeNetRequest} (MV3) &
+  Rule-based filtering and redirection of network requests &
+  Abuse of redirect rules; reduced interception capabilities compared to
+  \texttt{webRequest} \\
+
+\bottomrule
+\end{tabularx}
+\caption{Some browser extension API permissions grouped by the primary attack surface
+they expose.}
+\label{tab:permission-risk-matrix}
+\end{table}
+
+\subsection{MV2 vs MV3 permission restrictions}\label{sec:mv2_mv3}
+The transition from Manifest V2 to Manifest V3\cite{MigrateManifestV3, googleManifestV3Now, 2026ManifestV3Migration} marked a significant redesign of the Chromium extension security model, driven by concerns over excessive privilege exposure, runtime flexibility, and the abuse potential of certain extension APIs.
+While both versions share the same fundamental permission-based architecture, the
+scope and enforcement of high-risk capabilities differ substantially between them.
+
+Under Manifest V2, the permission model is characterised by broad and persistent
+privilege grants\cite{InformazioniSuManifestV2}. Extensions can request powerful capabilities at installation time and, once granted, these permissions remain active for the lifetime of the extension
+unless manually revoked. This model maximises flexibility but produces a large and
+persistent attack surface, particularly where extensions are compromised or
+maliciously designed.
+
+Manifest V3 introduces a more constrained architecture\cite{ExtensionsManifestV3}. Beyond the API-level changes
+already discussed, a further significant modification is the replacement of persistent
+background pages with service workers\cite{MigrateServiceWorker}. This limits the continuous execution surface available to extensions, reducing certain long-running abuse scenarios. It also
+introduces additional architectural complexity due to the event-driven execution model
+that service workers impose.
+
+Despite these changes, the underlying security model remains fundamentally unchanged.
+Both Manifest V2 and V3 rely on a declarative permission system in which capabilities
+are granted statically and enforced at runtime through API gating. The difference lies
+not in the conceptual model, but in the granularity and restrictiveness of the
+available primitives.
+
+From a security analysis perspective, Manifest V3 does not eliminate the extension
+attack surface---it reshapes it. High-impact primitives are reduced or constrained,
+yet the combination of host permissions, API permissions, and content script execution
+still enables a wide range of exploitation scenarios when vulnerabilities are present
+in extension code. The evolution from Manifest V2 to Manifest V3 should therefore be
+interpreted not as a removal of inherent risk, but as a shift from
+\textit{flexibility-driven exposure} toward \textit{constrained but still capable
+execution environments}. This distinction matters for understanding why many
+vulnerability classes analysed in later sections persist even under the updated model.
+\emptyline
+The Chromium extension security architecture is fundamentally permission-driven,
+combining host-level access control with API-level capability restrictions. While
+Manifest V3 introduces additional safeguards and reduces the availability of several
+high-risk primitives, extensions continue to operate with privileges that exceed those
+of ordinary web applications. The security of the ecosystem therefore depends not only
+on the correctness of the browser's enforcement mechanisms, but also on how these
+privileges are requested, managed, and exercised by extension developers.
+% Understanding this permission model provides the necessary foundation for evaluating the attack surface that these elevated capabilities create.
+
+\clearpage
+
+\begin{table}[!htbp]
+\centering
+\small
+\renewcommand{\arraystretch}{1.25}
+\setlength{\tabcolsep}{8pt}
+
+\begin{tabularx}{\textwidth}{@{}p{3.5cm}XX@{}}
+\toprule
+\textbf{Aspect} & \textbf{Manifest V2} & \textbf{Manifest V3} \\
+\midrule
+
+\multicolumn{3}{@{}l@{}}{\textbf{Execution Model}} \\
+\cmidrule(l){1-3}
+
+Background execution &
+Persistent background pages; continuous execution lifetime &
+Service workers; event-driven execution terminated when idle \\
+
+Dynamic code execution &
+\texttt{eval()} and remote script loading permitted &
+Restricted by default CSP; \texttt{eval()} and remote scripts disallowed in most contexts \\
+
+Remote hosted code &
+Extensions may load and execute externally hosted scripts &
+All executed code must be bundled within the extension package \\
+
+\addlinespace[2pt]
+
+\multicolumn{3}{@{}l@{}}{\textbf{Network Access and Traffic Control}} \\
+\cmidrule(l){1-3}
+
+Network interception &
+\texttt{webRequest}: real-time inspection and modification of requests &
+\texttt{declarativeNetRequest}: rule-based filtering without arbitrary traffic inspection \\
+
+\addlinespace[2pt]
+
+\multicolumn{3}{@{}l@{}}{\textbf{Permission and Policy Enforcement}} \\
+\cmidrule(l){1-3}
+
+Permission declaration &
+Permissions declared and granted statically at installation time &
+Supports optional permissions requested at runtime for more granular user consent \\
+
+Content Security Policy &
+Developer-defined; potentially permissive if not explicitly configured &
+Stricter browser-enforced defaults with reduced reliance on developer configuration \\
+
+\bottomrule
+\end{tabularx}
+
+\caption{Security-relevant architectural differences between Manifest V2 and Manifest V3, grouped by the security domains affected by the transition.}
+\label{tab:mv2-mv3}
+\end{table}
+
+\section{Attack Surface of Extensions}
+Browser extensions operate under a permission-based security model that grants access
+to privileged browser functionalities and, in many cases, to the contents of web pages
+across multiple origins. While these permissions enable legitimate functionality, they
+also introduce risks that go beyond those typical of standard web applications.
+Extensions execute in privileged contexts, interact with sensitive browser APIs, and
+frequently act as intermediaries between trusted browser components and potentially
+untrusted web content. Vulnerabilities or malicious behavior can therefore undermine
+guarantees otherwise enforced by mechanisms such as the Same-Origin Policy, site
+isolation, or content security restrictions.
+
+The attack surface of an extension is determined not only by the permissions it
+requests, but also by the execution contexts in which it operates and the interactions
+it maintains with web pages, browser services, and remote resources. The following
+sections examine the principal threat categories associated with browser extensions and
+analyse how elevated privileges can be abused to compromise user security.
+
+
+\subsection{Malicious extensions and supply chain attacks}
+Browser extensions operate within a semi-controlled distribution ecosystem in which
+users typically trust the browser vendor's extension store as a trusted intermediary.
+Extensions are therefore commonly perceived as trusted software components, despite
+their access to sensitive browser APIs and persistent execution contexts.
+
+Malicious extensions fall into two broad categories. The first consists of
+\textit{intentionally malicious extensions}, designed to perform harmful actions such as user
+tracking, advertisement injection, credential theft, or phishing. These are typically
+disguised as legitimate productivity tools or widely used services to increase
+installation rates. The second category comprises extensions that are initially
+legitimate but \textit{later become malicious due to compromise}. In these cases, the original
+developer is no longer in control, and malicious functionality is introduced through
+subsequent updates or unauthorised modifications.
+\emptyline
+The second category is closely related to supply chain attacks, where the attacker
+targets the distribution pipeline rather than end users directly. In the context of
+browser extensions, this pipeline includes the developer account, the extension store
+infrastructure, and the automatic update mechanism. Compromising any of these
+components allows an attacker to distribute malicious versions of an extension through
+official channels, without requiring any further user interaction.
+
+Central to this attack model is the automatic update mechanism. Extensions are
+typically updated silently by the browser, ensuring users receive new versions \textit{without
+explicit approval} for each update. While this improves usability and patch deployment,
+it also allows attackers to introduce malicious functionality after the initial
+installation, once user trust is established.
+\emptyline
+Extension stores cannot fully verify runtime behavior. Although static analysis and
+manual review processes are employed\cite{ackermanStayingSafeChrome}, actual extension behavior depends on runtime conditions, external resources, and granted permissions. The permission model thus
+remains static while actual extension behavior may evolve across updates.
+
+These factors make supply chain compromise a structurally significant threat in the
+browser extension ecosystem: attackers can exploit trusted distribution channels and
+automatic update mechanisms to reach large numbers of users with minimal resistance.
+
+\subsection{Privilege escalation}\label{subsec:privilegeEscalation}
+Browser extensions operate across multiple security and trust domains, acting as
+intermediaries between untrusted web content and privileged browser APIs. This
+positioning extends the browser's trusted computing base into environments directly
+exposed to potentially malicious web content.
+
+Within this model, privilege escalation arises from the interaction between the
+permission system and the multi-context architecture. As discussed in \autoref{sec:permissionModel},
+permissions define access to specific browser capabilities but impose no guarantees on
+how or under what conditions those capabilities are invoked. Once permissions are
+granted, maintaining safe control flow is delegated entirely to the extension's
+implementation.
+
+A key aspect of this architecture is the separation between \textit{content scripts}\cite{ContentScriptsChrome} and \textit{background scripts}\cite{EventsServiceWorkers}, which communicate through message-passing. Content scripts operate in the context of web pages and are therefore exposed to untrusted input, while background scripts retain access to privileged browser APIs. This introduces a potential escalation path when data from untrusted contexts triggers privileged
+operations without adequate validation.
+
+This issue is closely related to the confused deputy problem, in which a privileged
+component performs actions on behalf of an untrusted actor\cite{ConfusedDeputyProblem}. In the context of browser
+extensions, the extension itself may act as the privileged deputy, executing operations
+requested or influenced by a web page that does not hold the necessary permissions. An
+attacker therefore need not bypass the permission system directly; influencing the
+control flow of already-privileged extension logic is sufficient.
+
+Furthermore, message-passing interfaces such as runtime messaging APIs introduce
+additional complexity, as they are often assumed to be internal communication channels.
+If messages originating from web-exposed contexts are not properly authenticated or
+validated, they may be used to indirectly invoke privileged functionality.
+
+Privilege escalation in browser extensions is therefore not solely the result of
+implementation defects, but also a structural consequence of the delegation-based
+architecture and the coexistence of mutually distrusting execution contexts within the
+same extension environment.
+
+\begin{figure}[!htbp]
+\centering
+\begin{tikzpicture}[
+    node distance = 1cm and 1.4cm,
+    box/.style = {
+        rectangle, rounded corners=3pt,
+        minimum width=3.0cm, minimum height=0.9cm,
+        align=center, font=\small
+    },
+    untrusted/.style = {box, draw=gray!70, fill=gray!10},
+    extension/.style = {box, draw=black!60, fill=black!7},
+    privileged/.style = {box, draw=black!80, fill=black!14},
+    browser/.style   = {box, draw=black!50, fill=white,
+                        dashed, minimum width=3.0cm},
+    arrow/.style  = {-{Stealth[length=5pt]}, thick},
+    redarrow/.style = {-{Stealth[length=5pt]}, thick,
+                       draw=gray!60, dashed},
+    label/.style  = {font=\footnotesize, align=center}
+]
+
+%% Nodes
+\node[untrusted]  (page)    {Web page\\{\footnotesize (untrusted)}};
+\node[extension]  (cs)      [right=of page]
+                            {Content script\\{\footnotesize (isolated world)}};
+\node[privileged] (bg)      [right=of cs]
+                            {Background\\service worker};
+\node[browser]    (api)     [right=of bg]
+                            {Browser APIs\\{\footnotesize (privileged)}};
+
+%% Normal flow arrows
+\draw[arrow] (page) -- node[above, label] {\texttt{postMessage}\\/ DOM} (cs);
+\draw[arrow] (cs)   -- node[above, label] {runtime\\message} (bg);
+\draw[arrow] (bg)   -- node[above, label] {API\\call} (api);
+
+%% Attack path
+\draw[redarrow, bend right=38]
+    (page.south) to
+    node[below, label, text=gray] {attack path: unvalidated input traverses privilege boundary}
+    (bg.south);
+
+%% Trust boundary box
+\begin{scope}[on background layer]
+    \node[
+        draw=black!40, dashed, rounded corners=5pt,
+        inner sep=10pt,
+        fit=(cs)(bg),
+        label={[font=\footnotesize, text=black!50]above:extension trust boundary}
+    ] {};
+\end{scope}
+
+\end{tikzpicture}
+\caption{Message-passing architecture of a Chromium extension.}
+\label{fig:extension-architecture}
+\end{figure}
+The dashed arrow illustrates the confused deputy attack path, where unvalidated input originating
+from an untrusted web page traverses the content script boundary and reaches the
+privileged background component.
+
+
+\subsection{Access to sensitive data}
+The browser extension permission model is capability-based, exposing entire API surfaces rather than enforcing fine-grained, data-level constraints. As a result, sensitive data access is defined in terms of broad capability domains rather than individual objects, leading to systematic attack surface expansion.
+
+This exposure can be grouped into three primary classes. First, \textit{authentication artifacts} such as cookies and session state, accessible through host-based permissions and cookie APIs, function as bearer credentials; their compromise directly enables session hijacking and unauthorised access. Second, \textit{behavioral data} exposed via the History API allows reconstruction of navigation patterns and user profiling; its binary access control model enables unrestricted temporal data collection without contextual or per-origin filtering. Third, \textit{application-level secrets} (e.g., OAuth tokens, JWTs, API keys) are indirectly exposed through content-script access to DOM structures and web storage primitives (\code{localStorage}, \code{sessionStorage}), creating a semantic gap in which security-critical credentials are treated as generic application data within a shared execution context.
+
+Across Chromium-based browsers and Firefox, this capability-based design is consistent: permissions grant access to coarse-grained API sets rather than atomic data elements. While implementation details differ, the resulting exposure model is structurally equivalent, enabling aggregation of authentication, behavioral, and secret data within a single privileged execution boundary.
+
+Collectively, these classes underpin high-impact attack scenarios including session compromise, behavioral inference, and cross-site identity correlation.
+
+\section{Real-world case studies}\label{sec:caseStudies}
+The following case studies examine how the security risks associated with browser extension capabilities manifest in real-world incidents, highlighting their impact on large user bases and sensitive data exposure.
+
+\subsection{DataSpii}
+DataSpii refers to a large-scale data exposure campaign identified in 2019 by Sam Jadali\cite{jadali2019DataSpiiGlobalCatastrophic}, involving multiple widely installed browser extensions across Chromium-based and Firefox-based ecosystems. Although these extensions provided legitimate functionality, they were observed collecting browsing activity and transmitting it to third-party aggregation services, which subsequently commercialised the data. Unlike traditional breaches, DataSpii relied on continuous in-browser collection rather than compromise of a centralised backend, making detection and containment significantly more difficult.
+
+The incident highlights a direct consequence of the browser extension permission model: once installed, extensions operate within the same privileged execution context as the browser, enabling access to page contents and navigation activity. This renders transport-layer protections (e.g., HTTPS) and authentication mechanisms (e.g., MFA) ineffective against data exfiltration performed at the endpoint, where information is already rendered and accessible.
+
+\paragraph{Collection and evasion techniques.}
+Investigations reported behavioural patterns consistent with stealth-oriented data collection, including delayed activation after installation and prolonged dormancy periods to evade short-term review processes. Exfiltrated data was typically preprocessed (compression and obfuscation) and transmitted via \code{HTTP POST} requests, reducing the effectiveness of basic network inspection. In Chromium-based environments, account-linked synchronization mechanisms further increased impact by propagating installed extensions across multiple devices associated with the same user profile.
+
+\paragraph{Scope of exposed data.}
+Due to unrestricted access to visited pages, affected extensions were able to collect both public and non-public resources, including corporate intranet URLs, cloud-hosted documents, development platforms, and administrative interfaces. In several documented cases, the leaked data contained authentication tokens, API keys, and sharing links, enabling potential downstream compromise. The collection of intranet hostnames, private IP addresses, and internal services effectively transformed browsing telemetry into a reconnaissance dataset for enterprise environments.
+
+\paragraph{Security implications.}
+DataSpii demonstrates that extension capabilities can bridge the boundary between public browsing and private organisational networks without exploiting browser vulnerabilities. By operating within the trusted execution context of the browser, extensions bypass conventional security controls and can infer internal network structures through routine navigation. The incident was mitigated through store-level removal and remote disabling by browser vendors, but it exposed a structural limitation of capability-based extension models: once permissions are granted, there is no granular enforcement preventing large-scale data aggregation within the page execution context.
+
+
+\subsection{The Great Suspender case}
+The Great Suspender was a widely used Chrome extension designed to improve browser performance by suspending inactive tabs and reducing memory consumption. Its broad adoption across Chromium-based browsers established it as a trusted productivity tool within performance optimisation workflows.
+
+Security concerns arose after a change in ownership, when maintenance of the extension was transferred to a new maintainer group. This introduced a shift in the trust relationship: while installation occurred under one developer identity, subsequent updates were delivered by a different and less transparent entity. This decoupling between installation-time trust and update-time code provenance represents a structural weakness in extension distribution models, where long-term behavior is not fully bound to the original trust decision.
+
+\paragraph{Behavioral changes and execution model.}
+Later updates introduced functionality enabling remote code execution and communication with external servers, without functional necessity for the core tab-suspension use case. This significantly expanded the extension's attack surface beyond its original scope.
+
+The use of dynamically loaded remote scripts is particularly relevant, as it replaces a statically reviewable codebase with a runtime-dependent execution model. This effectively shifts the trust boundary from installation time to runtime, allowing behavioural changes without user interaction or explicit consent.
+
+\paragraph{Detection and response.}
+The modifications were reported by security researchers\cite{URGENTSECURITYgreatSuspender} and escalated to Google in 2020. In 2021, the extension was removed from the Chrome Web Store and in some cases automatically disabled on user systems\cite{newsGreatSuspender}, due to concerns over remote code execution and policy violations.
+
+\paragraph{Security implications.}
+The case illustrates limitations of static permission and review models in extension ecosystems: security guarantees at installation time do not account for later changes in ownership, intent, or code provenance. As a result, long-lived extensions can accumulate trust over time while their runtime behavior diverges from their originally reviewed functionality.
+
+\subsection{Fake extensions and phishing on the Chrome Web Store}
+Unlike the supply-chain compromise seen in The Great Suspender case, this threat class
+does not originate from legitimate software that is later hijacked, but from deliberate
+attempts to impersonate trusted services or mislead users into installing malicious
+software. This constitutes a persistent and structurally distinct threat within the
+browser extension ecosystem, where attackers exploit user trust in official distribution
+platforms and recognisable software brands.
+\emptyline
+A common strategy involves publishing extensions that imitate well-known services,
+particularly those associated with authentication, financial activity, or sensitive
+communication. Examples include extensions impersonating cryptocurrency wallets,
+password managers, and productivity tools. By replicating official branding, names,
+and interface elements, such extensions bypass superficial user scrutiny and appear
+legitimate at installation.
+
+\paragraph{Attack techniques and impact.}
+Once installed, these extensions typically implement credential theft or data
+exfiltration. In wallet or authentication impersonation cases, attackers may capture
+login credentials, session tokens, or recovery phrases. In other cases, extensions
+redirect users to phishing pages or silently intercept form data submitted within the
+browser. Given the privileged execution context of browser extensions, this data can
+be accessed before encryption or transmission, bypassing traditional network-level
+protections.
+\emptyline
+Distribution is often facilitated by weaknesses in marketplace vetting and ranking
+mechanisms. Attackers rely on fake reviews, inflated download counts, and search
+engine optimisation within the Web Store to increase visibility and perceived
+legitimacy. In many documented cases, malicious extensions remain available for
+extended periods before removal, accumulating substantial installation counts in the
+interim.
+
+\paragraph{Trust and platform limitations.}
+This class of attacks highlights the limitations of platform-level trust assumptions.
+Even though extensions are distributed through an official, centrally controlled
+marketplace, publication does not guarantee benign behavior. The combination of
+social engineering, branding impersonation, and permission abuse makes detection
+challenging for both automated systems and end users.
+\emptyline
+Fake extensions and phishing campaigns demonstrate that browser extension security
+cannot be addressed solely through technical isolation or permission models. They
+exploit the human component of the security chain, relying on user trust and interface
+deception rather than direct exploitation of browser vulnerabilities.
+\emptyline
+Taken together, these cases demonstrate that security risks associated with browser
+extensions arise from multiple sources and cannot be attributed solely to software
+vulnerabilities. The DataSpii incident illustrates how legitimate extension permissions
+can be abused for large-scale data collection and surveillance, while The Great
+Suspender case highlights the risks introduced by changes in ownership and the
+continuous evolution of trusted software. Fake extensions and phishing campaigns, by
+contrast, exploit social engineering and platform trust to deceive users before any
+technical security mechanism becomes relevant. These incidents represent three distinct
+categories of extension-related threats: permission abuse, supply-chain compromise,
+and user-targeted deception. Despite their differences, all three stem from the
+privileged position extensions occupy within the browser and the significant trust that
+users and platforms must place in extension developers. Securing the browser extension
+ecosystem therefore requires not only technical safeguards and permission controls, but
+also effective governance mechanisms, continuous monitoring, and informed user
+decision-making.
+
+
+\section{Analysis of common vulnerabilities in extension code}\label{sec:maliciousWebsites}
+While permissions define the upper bound of an extension's capabilities, its effective security is determined by how untrusted input from web content is handled within privileged extension components.
+
+Browser extensions operate at a boundary between untrusted web pages and trusted browser APIs. Content scripts and extension pages routinely process data originating from websites while retaining access to sensitive browser state and privileged functionality. This combination of external input and elevated privileges creates a security asymmetry: extensions may perform legitimate operations, but those operations are influenced by data controlled outside the browser's trust boundary.
+
+As a result, implementation flaws in input handling can be exploited through web-based attack vectors such as cross-site scripting, code injection, and unsafe evaluation of attacker-controlled data. Although the extension itself remains functionally benign, these weaknesses allow untrusted web content to trigger or redirect privileged behavior within the extension context.
+
+This section examines vulnerability classes that arise from this trust boundary, focusing on how benign extensions can be manipulated into executing security-sensitive operations.
+
+
+\subsection{Cross-Site Scripting (XSS) in content scripts}
+Cross-Site Scripting (XSS) is a vulnerability that allows an attacker to inject and
+execute arbitrary JavaScript within a web page. In conventional web applications, the
+consequences are generally limited to the privileges of the compromised page, such as
+access to session information, page content, or user interactions. Within browser
+extensions, however, XSS vulnerabilities can have significantly broader implications
+due to the privileged position occupied by extension components.
+\emptyline
+A particularly relevant scenario involves \textit{content scripts}, which are
+JavaScript files injected by an extension into web pages matching specific host
+permission patterns. Content scripts execute within an isolated environment that
+separates their JavaScript context from that of the page itself. This prevents direct
+interference between page scripts and extension code, while both contexts retain access
+to the same DOM.
+
+\noindent
+Despite this architectural separation, content scripts frequently process data
+originating from the page in which they are injected. Since page content must be
+treated as untrusted, any failure to validate or sanitise it may create opportunities
+for script injection. If attacker-controlled content is inserted into the DOM through
+unsafe operations or used to construct executable code, arbitrary JavaScript execution
+within the extension context becomes possible.
+\emptyline
+The security impact of such vulnerabilities is amplified by the permissions granted to
+the extension. While a traditional XSS attack compromises only the affected web page,
+an XSS vulnerability in an extension component may provide access to privileged
+functionality exposed through extension APIs. Depending on the permissions granted,
+this may enable access to sensitive browsing data, interaction with browser tabs, data
+stored through extension APIs, or communication with other privileged extension
+components.
+
+Furthermore, content scripts often act as intermediaries between web pages and
+background components through message-passing mechanisms. An attacker who can influence
+a vulnerable content script may leverage this channel to indirectly invoke privileged
+functionality otherwise inaccessible from web content.
+\emptyline
+XSS vulnerabilities in browser extensions should therefore not be viewed solely as web
+application flaws. They represent a class of privilege-amplifying vulnerabilities
+capable of transforming untrusted web content into a pathway for accessing
+extension-level capabilities. Secure handling of DOM content and strict validation of
+externally supplied data are thus essential requirements for extension security.
+
+\subsection{Code injection via unvalidated web content}\label{subsec:codeInjection}
+A recurring vulnerability class in browser extensions stems from improper handling of
+data originating from web pages. While the browser enforces a clear separation between
+extension components and ordinary web content, this boundary can be weakened or
+bypassed when extension code treats page-controlled data as trusted input.
+
+From a security perspective, websites must be considered fundamentally untrusted
+environments. Any information obtained from the DOM, page-generated events, URL
+parameters, form fields, or client-side storage may be influenced by an attacker.
+Extension components that consume such data without adequate validation risk
+introducing behaviours that may lead to code execution or privilege abuse.
+\emptyline
+This issue is particularly relevant for content scripts, which operate at the interface
+between privileged extension logic and web page content. Content scripts frequently
+extract information from the DOM, monitor user interactions, or exchange messages with
+page scripts. While these interactions are often necessary to implement extension
+functionality, they also create opportunities for malicious websites to influence
+extension behavior.
+\emptyline
+One common attack vector is the misuse of inter-context communication mechanisms.
+Chromium extensions support message exchange through APIs such as \newline
+\code{runtime.sendMessage}, \code{runtime.connect}, and other browser-mediated
+channels. Many extensions additionally rely on \code{window.postMessage} to exchange
+data between page scripts and content scripts. If messages through these channels are
+processed without validation of their origin, structure, or content, an
+attacker-controlled page may supply arbitrary data to privileged extension components.
+
+The resulting vulnerability is not necessarily direct code execution. In many cases,
+the attacker instead gains the ability to manipulate extension logic, influence API
+invocations, or trigger privileged actions intended only for trusted inputs. This
+constitutes a trust boundary violation: assumptions about the origin and integrity of
+input no longer hold.
+\emptyline
+The severity of these vulnerabilities increases when extension components act as
+intermediaries for privileged browser APIs. A content script may receive data from a
+web page and forward it to a background component with broader permissions. If
+insufficient validation is performed at either stage, attacker-controlled input may
+traverse multiple privilege boundaries and influence operations performed with elevated
+rights.
+
+Historically, numerous extension vulnerabilities have originated from this class of
+design flaw. Rather than exploiting weaknesses in the browser itself, attackers
+leverage insecure assumptions made by extension developers regarding the
+trustworthiness of web content. The security of an extension therefore depends not
+only on the permissions granted by the browser, but also on the correct enforcement of
+trust boundaries within the extension's internal architecture.
+\emptyline
+To mitigate such risks, extension developers must treat all data originating from web
+pages as untrusted input, regardless of the apparent legitimacy of the source.
+Validation, sanitisation, origin verification, and the principle of least privilege
+should be applied consistently across all communication channels connecting extension
+components to web content.
+
+The following example illustrates the distinction between an unsafe and a hardened
+message handler in a background service worker.
+
+\begin{minted}{javascript}
+// Unsafe: no validation of sender origin, message type, or structure
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+    if (message.action === "fetchData") {
+        fetch(message.url).then(response => response.text()).then(data => {
+            eval(data); // arbitrary code execution
+        });
+    }
+});
+\end{minted}
+
+In this implementation, any content script or web page with access to the messaging
+API can supply an arbitrary \texttt{url} value and trigger a privileged network
+request followed by dynamic code evaluation. No verification is performed on the
+sender identity, the message structure, or the origin of the fetched content.
+
+\begin{minted}{javascript}
+// Hardened: sender, message schema, and URL origin validated before execution
+const ALLOWED_ORIGINS = ["https://example.com"];
+
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+    if (!sender.tab || !ALLOWED_ORIGINS.includes(sender.origin)) return;
+    if (typeof message.action !== "string" || message.action !== "fetchData") return;
+    if (typeof message.url !== "string" ||
+        !message.url.startsWith("https://example.com/")) return;
+
+    fetch(message.url)
+        .then(response => response.json()) // typed parsing, not eval
+        .then(data => sendResponse({ status: "ok", data }));
+
+    return true;
+});
+\end{minted}
+
+The hardened version enforces three distinct validation layers: sender origin is
+checked against an explicit allowlist, the message schema is verified before any
+action is taken, and the requested URL is constrained to a known safe prefix. Dynamic
+evaluation is replaced by typed JSON parsing, eliminating the arbitrary code execution
+vector entirely.
+
+\subsection{Unsafe evaluation and DOM injection}
+A significant vulnerability class in browser extensions stems from the use of unsafe
+evaluation and DOM manipulation primitives, particularly \code{eval()} and DOM
+insertion methods such as \code{innerHTML}. Both allow dynamically constructed strings
+to be interpreted as executable code or parsed as HTML, creating direct injection
+points for attacker-controlled input.
+
+In the context of browser extensions, the misuse of such constructs becomes
+particularly critical due to the elevated privileges associated with extension
+execution environments. Unlike standard web applications, where injection impact is
+typically confined to the affected page, extensions operate with additional capabilities
+through granted permissions, including access to browser APIs, cross-origin data, and
+persistent storage. Unsafe evaluation within extension code can therefore escalate from
+a localised injection flaw to a full compromise of extension functionality.
+
+The \code{eval()} function represents the most direct form of JavaScript code
+injection, executing arbitrary strings in the current execution context. When input is
+derived, directly or indirectly, from untrusted sources such as web pages,
+message-passing interfaces, or external network responses, it introduces a pathway for
+arbitrary code execution within the extension context. Similarly, the use of
+\code{innerHTML} without proper sanitisation allows attackers to inject executable
+scripts into the DOM, which may then execute depending on browser parsing behavior
+and event-driven interactions.
+\emptyline
+In Manifest V2, such patterns were more prevalent, given fewer built-in restrictions
+on dynamic code execution and less stringent CSP enforcement. While Content Security
+Policy mechanisms could mitigate certain injection vectors, their effectiveness
+depended on correct configuration by developers, which was not always consistently
+applied.
+
+Manifest V3 imposes stronger constraints on dynamically generated code through
+stricter default CSP configurations that disallow unsafe evaluation in most contexts.
+However, the presence of legacy codebases, migration complexity, and the continued
+existence of privileged execution contexts means that similar vulnerability classes
+may still arise, albeit under more constrained conditions.
+\emptyline
+The fundamental issue is not limited to specific functions such as \code{eval()} or
+\code{innerHTML}, but rather the underlying pattern of treating untrusted input as
+executable logic or trusted markup. When combined with the elevated privileges of
+browser extensions, such practices can result in severe security violations, including
+unauthorised data access, manipulation of browser state, or indirect privilege
+escalation through compromised extension components.
+
+The elimination of unsafe evaluation patterns is therefore a fundamental requirement
+for secure extension development, particularly where execution occurs within privileged
+contexts governed by broad permission grants.
+
+\begin{table}[!htbp]
+\centering
+\small
+\renewcommand{\arraystretch}{1.25}
+\setlength{\tabcolsep}{8pt}
+\begin{tabularx}{\textwidth}{@{}p{3.5cm}XXX@{}}
+\toprule
+\textbf{Vulnerability} & \textbf{Entry point} & \textbf{Privilege impact} & \textbf{Mitigation} \\
+\midrule
+
+\multicolumn{4}{@{}l@{}}{\textbf{Content and DOM-based}} \\
+\cmidrule(l){1-4}
+XSS in content scripts &
+  Attacker-controlled DOM content injected into extension execution context &
+  Access to extension APIs and background messaging channels proportional to granted permissions &
+  Strict DOM sanitisation; avoid \texttt{innerHTML} for dynamic content; use trusted types where available \\
+\addlinespace[2pt]
+DOM-based code injection &
+  Unvalidated data from page events, URL parameters, or \texttt{postMessage} &
+  Manipulation of extension logic; indirect invocation of privileged API calls &
+  Treat all page-sourced data as untrusted; validate origin and structure of all incoming messages \\
+\addlinespace[2pt]
+
+\multicolumn{4}{@{}l@{}}{\textbf{Evaluation and execution}} \\
+\cmidrule(l){1-4}
+Unsafe \texttt{eval()} usage &
+  Dynamically constructed strings from untrusted sources passed to \texttt{eval()} &
+  Arbitrary code execution within the extension context; full privilege scope of granted APIs &
+  Eliminate \texttt{eval()} entirely; use data-driven logic; enforce strict CSP \\
+\addlinespace[2pt]
+Remote code loading &
+  Externally hosted scripts fetched and executed at runtime &
+  Runtime behavior decoupled from reviewed codebase; equivalent impact to \texttt{eval()} &
+  Bundle all code within the extension package; prohibited under MV3 by default \\
+\addlinespace[2pt]
+
+\multicolumn{4}{@{}l@{}}{\textbf{Message passing}} \\
+\cmidrule(l){1-4}
+Unvalidated message handling &
+  Messages received via \texttt{runtime.sendMessage} or \texttt{postMessage} without origin or schema checks &
+  Confused deputy exploitation; privileged background actions triggered by untrusted senders &
+  Verify sender origin; validate message schema; apply least privilege to message handlers \\
+
+\bottomrule
+\end{tabularx}
+\caption{Summary of common implementation-level vulnerability classes in browser extensions, with associated entry points, privilege impact, and mitigations.}
+\label{tab:vulnerability-summary}
+\end{table}

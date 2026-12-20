@@ -1,0 +1,74 @@
+# =========================
+# LaTeX build artifacts
+# =========================
+*.aux
+*.bbl
+*.bcf
+*.blg
+*.brf
+*.idx
+*.ilg
+*.ind
+*.lof
+*.log
+*.lot
+*.out
+*.run.xml
+*.synctex.gz
+*.toc
+*.fls
+*.fdb_latexmk
+*.bcf-SAVE-ERROR
+*.bbl-SAVE-ERROR
+
+# =========================
+# Minted output
+# =========================
+_minted-*/
+*.pyg
+*.pygtex
+
+# =========================
+# Bibliography tools
+# =========================
+*.bib.bak
+
+# =========================
+# Latexmk
+# =========================
+latexmkrc
+*.dvi
+*.ps
+
+# =========================
+# Editor files (VS Code)
+# =========================
+.vscode/
+*.code-workspace
+
+# =========================
+# OS files
+# =========================
+.DS_Store
+Thumbs.db
+
+# =========================
+# Temporary / backup files
+# =========================
+*~
+*.swp
+*.bak
+*.tmp
+
+# =========================
+# Output directories
+# =========================
+build/
+out/
+
+# =========================
+# Miscellaneous
+# =========================
+notes/
+*.jsonl
+*.zip

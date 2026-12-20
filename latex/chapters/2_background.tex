@@ -1,0 +1,262 @@
+Web browsers represent some of the most complex and critical software systems used in today's IT environments. Apart from displaying the website content, they may be tasked with executing untrusted code, handling credentials securely, maintaining authenticated sessions, and controlling access to local and remote system resources. Such complexity of function makes the web browser a highly attractive target for various kinds of exploits, from exfiltration of data to privilege escalation, code execution, and session hijacking. Contemporary browsers come equipped with a broad variety of security measures, such as multi-process execution environments, sandboxing techniques, web origin isolation rules, and privilege management systems.
+% Most notably, moving to the multi-process model helped to significantly reduce the effect of local vulnerabilities on the browser's functioning since it limited the functionality of code executed inside web pages.
+
+In the context of this thesis, a thorough understanding of browser internal architecture and its security mechanisms is fundamental to analyzing the behavior of browser extensions and the ways in which they can alter or extend the web platform's original security model. Extensions frequently operate with elevated privileges relative to ordinary web content, thereby introducing additional attack surfaces that may be exploited through malicious components or insecure configurations. This chapter presents the principal architectural elements of modern browser implementations, focusing on Chromium — one of the most influential open-source projects and the foundation for browsers such as Google Chrome, Microsoft Edge, and Brave — to examine the core security mechanisms of the web platform, with particular attention to the principles of isolation, privilege separation, and access control.
+
+\section{General Architecture of Web Browsers}
+The first generations of web browsers predominantly used a monolithic architecture, in which the entire application ran within a single process. In this model, page parsing, JavaScript execution, network handling, and the user interface shared the same memory space and the same execution privileges. Although this architecture was relatively simple to implement, it presented significant challenges in terms of stability and security: compromising a single component could in fact compromise the entire browser and, potentially, the host system.
+To address these issues, modern browsers, particularly those based on the Chromium project, have progressively adopted a multi-process architecture based on the functional separation of key components. In this model, different tasks are executed in separate processes with distinct privileges, reducing the impact of potential vulnerabilities and improving isolation between content from different origins.
+
+\subsection{Multi-process Architecture}
+\begin{figure}[ht]
+\centering
+\includegraphics[width=0.8\textwidth]{resources/imgs/2_chromiumMultiProcess.png}
+\caption{Chromium multi-process architecture\cite{MultiprocessArchitecture}}
+\label{fig:chromium-multiprocess}
+\end{figure}
+\noindent
+
+Chromium's architecture refers to the main process, responsible for coordinating the user interface and supervising renderer and other auxiliary processes, as the \textit{browser process}. The processes responsible for rendering and executing web content are instead called \textit{renderer processes}. \autoref{fig:chromium-multiprocess} illustrates this high-level process architecture.
+
+This multi-process design and its underlying security rationale are discussed in the Chromium design documents and relevant academic literature \cite{MultiprocessArchitecture,barthSecurityArchitectureChromium}.
+\emptyline
+The \textit{browser process} is responsible for managing the overall browser state, including tabs, windows, and extensions, while also handling user input, network requests, and the enforcement of security policies.
+\emptyline
+The \textit{renderer process} is responsible for parsing and laying out HTML and CSS, as well as executing JavaScript, which in Chromium-based browsers is handled by the V8 engine \cite{V8JavaScriptEngine} — a high-performance JavaScript and WebAssembly runtime. Since renderer processes execute content from potentially untrusted web sources, they operate within a restricted sandbox that limits their access to system resources and sensitive browser internals, providing a key containment layer against memory corruption vulnerabilities or arbitrary code execution within the rendering engine. In modern Chromium architectures, renderer processes are typically assigned on a per-site basis rather than per tab, depending on the active site isolation policies, thereby reducing the risk of cross-site attacks by ensuring that the compromise of a single renderer process does not propagate to other processes or to the privileged browser process.
+\emptyline
+Inter-process communication (IPC) mechanisms govern the exchange of messages and data between the browser and renderer processes while preserving their mutual isolation. Beyond these two principal components, Chromium employs several additional specialized processes: the GPU process for graphics rendering, the network process for request management, and the extension process, which allows extensions to run with elevated privileges while remaining isolated from renderer processes. The security implications of this last component are examined in detail in \autoref{chap:browsersAndExtensions}.
+
+\subsection{Inter-process Communication}
+Early Chromium implementations relied on a custom IPC mechanism \cite{InterprocessCommunicationIPC} built around a single, centralized channel between the browser process and its renderer processes — a hub-and-spoke model that, while functional, imposed limitations in flexibility and performance as browser complexity and process count grew.
+
+Inter-process communication in modern Chromium is handled through the Mojo IPC system \cite{MojoDocsGo}, which replaces this centralized model with a decentralized, point-to-point graph topology. Communication occurs through independent Message Pipes that are decoupled from the underlying process architecture, allowing a handle to a pipe endpoint to be passed over an existing connection. This enables two sub-processes — such as a renderer and the network service — to establish a direct, isolated communication path without routing data through the browser process. Beyond basic message passing, Mojo supports interface definitions, complex data structures, and asynchronous messaging across multiple independent channels.
+
+Since IPC boundaries represent a primary attack surface across browser sandboxes, the design of the IPC system carries direct security implications. Mojo addresses this through a combination of strict interface definitions, message validation, OS-level protections, and sandboxing of IPC endpoints, collectively reducing the risk of sandbox escapes through malformed or malicious inter-process messages.
+\subsection{Sandboxing and Privilege Separation}
+In the context of browser security, sandboxing refers to the practice of executing code within a restricted environment that constrains its access to system resources and sensitive data. This principle is fundamental to modern browser design, as it limits the impact of potential vulnerabilities and prevents malicious code from compromising the broader system.
+
+Chromium's sandboxing model\cite{ChromiumDocsSandbox} is implemented through a combination of operating system primitives and browser-specific mechanisms, guided by several key principles.
+\indent
+\emptyline
+\textbf{OS-level sandboxing.} Chromium leverages native operating system features — such as Windows Job Objects, Linux namespaces, and macOS sandbox APIs — to create isolated execution environments for renderer processes, restricting their access to the file system, network, and other system resources.
+
+\textbf{Principle of least privilege.} Each process is granted only the minimum set of privileges required to fulfill its function. Renderer processes, for instance, operate with heavily restricted access to the file system and network, while the browser process retains broader privileges but is correspondingly hardened against attack.
+
+\textbf{Threat model assumption.} Chromium's security architecture explicitly assumes that renderer processes may be compromised through vulnerabilities in the JavaScript engine or rendering pipeline. Sandboxing is therefore designed not merely as a preventative measure, but as a containment mechanism that bounds the consequences of a successful exploit.
+
+\textbf{Inter-process isolation.} Communication between renderer processes and privileged browser components is conducted exclusively through controlled IPC channels. This ensures that renderers cannot directly invoke privileged system APIs, and must instead delegate such operations to the browser process, which applies the appropriate security checks before fulfilling any request.
+
+\section{Web Security Model}\label{sec:webSecModel}
+The Web Security Model encompasses the set of mechanisms and policies that browsers employ to regulate interaction between content from different origins and to control the execution of potentially untrusted code. Unlike the architectural mechanisms described in the previous section, which operate at the system and process levels, the Web Security Model is grounded in logical rules applied within the context of web page execution.
+
+These mechanisms include the Same-Origin Policy (SOP), explicit controls on cross-origin requests (CORS), and directives for governing code execution (Content Security Policy, CSP). Rather than operating independently, these technologies constitute a layered set of controls that collectively define the browser's secure behavior when executing web content.
+
+In modern browsers, these mechanisms are further reinforced by process-level isolation techniques such as Site Isolation, which extend the principles of the origin-based model to the browser's internal architecture.
+
+\subsection{Same-Origin Policy (SOP)}\label{sec:sop}
+The Same-Origin Policy (SOP)\cite{mdn2025SameoriginPolicySecurity} is a fundamental security mechanism in modern web architectures, designed to regulate how a document or script loaded from one origin may interact with resources from a different origin. Its primary objective is to isolate potentially malicious documents, thereby reducing the attack surface exposed to cross-origin threats. A representative example is the SOP's role in preventing a malicious website from executing JavaScript that reads sensitive data from a third-party service — such as a webmail provider — for which the user holds an active session.
+
+An origin is defined as a tuple comprising the scheme (protocol), host, and port. Two URLs share the same origin if and only if all three components match exactly.
+\begin{itemize}
+    \item \textbf{Scheme}: Changing from \code{http} to \code{https} constitutes a distinct origin.
+    \item \textbf{Host}: A different domain or subdomain (e.g., \code{unito.it} vs.\newline \code{laurea.informatica.unito.it}) is treated as a separate origin.
+    \item \textbf{Port}: Even when scheme and host are identical, differing ports (e.g., 80 vs.\ 81) result in an origin mismatch.
+\end{itemize}
+Certain URL types, such as \code{about:blank} and \code{javascript:}, typically inherit the origin of the document that created them, whereas \code{data:} URLs are assigned a new, opaque security context.
+
+The SOP governs three primary categories of cross-origin interaction:
+\begin{enumerate}
+    \item \textbf{Cross-Origin Network Access}:
+    \begin{itemize}
+        \item[$\circ$] \textbf{Writes} (e.g., links, redirects, and form submissions) are generally permitted.
+        \item[$\circ$] \textbf{Embedding} (e.g., via \code{<img>}, \code{<video>}, and \code{<script>} tags) is broadly allowed.
+        \item[$\circ$] \textbf{Reads} are fundamentally restricted; however, limited information may be inadvertently leaked through embedding — for example, by inferring the dimensions of a cross-origin image.
+    \end{itemize}
+    \item \textbf{Cross-Origin Script API Access}: JavaScript APIs permit limited references between documents (e.g., via \code{window.parent} or \code{window.opener}), but access to the \code{Window} and \code{Location} objects is heavily restricted across differing origins.
+    \item \textbf{Cross-Origin Data Storage}: Client-side storage mechanisms such as Web Storage (LocalStorage) and IndexedDB are strictly partitioned by origin. Cookies follow a slightly different model, governed by a combination of domain and path attributes, though they remain constrained by the Public Suffix List to prevent unintended cross-domain access.
+\end{enumerate}
+%To legitimately relax these restrictions, developers rely on Cross-Origin Resource Sharing (CORS), a protocol that allows servers to explicitly declare which origins are permitted to access their resources, discussed further in the following subsection.\emptyline
+A critical distinction in this research is the relationship between the SOP and browser extensions. While the SOP effectively isolates iframes (HTML tags that create a window within a web page to load a second, independent HTML document), placing them outside the security boundary of the parent DOM tree (a hierarchical in-memory representation of an HTML document that allows scripts and browsers to access and manipulate its structure, content, and elements dynamically), extensions operate without such restrictions.
+\begin{itemize}
+    \item \textbf{Shared DOM Access}: Once an extension is loaded on a webpage, its content scripts are granted unfettered access to the HTML DOM tree. This bypasses the traditional security boundary that the SOP would enforce between two separate web entities.
+    \item \textbf{Isolated Worlds}: To prevent direct interference with a page's specific JavaScript logic, browsers implement \textit{Isolated Worlds}. This ensures that the JavaScript execution environment of the extension is separate from the page, meaning variables are not visible to one another. However, because they share the same DOM, extensions can still read and manipulate all elements, including sensitive input fields.
+    \item \textbf{High-Privilege APIs}: Browser extensions can utilize high-privilege APIs that explicitly allow them to bypass the SOP to perform tasks like modifying network requests or scraping data across multiple open tabs.
+\end{itemize}
+\noindent
+In summary, while the Same-Origin Policy serves as the cornerstone of web application isolation, its enforcement is intentionally relaxed with respect to browser extensions in order to accommodate their legitimate functionality. This deliberate absence of a hard security boundary between extensions and the DOM constitutes a primary vector for sensitive data exfiltration, and represents a central concern of this thesis.
+
+\subsection{Cross-Origin Resource Sharing (CORS)}
+Cross-Origin Resource Sharing (CORS) is an HTTP header-based mechanism that allows servers to specify which origins are permitted to access their resources. It was introduced as a means to selectively relax the constraints of the SOP, which would otherwise prevent web applications from accessing resources at a foreign origin. Through CORS, a server can provide controlled cross-origin access where the browser's security architecture would typically deny the interaction.
+
+In order to establish such access control, the mechanism relies on HTTP header exchanges, the most critical of which is \code{Access-Control-Allow-Origin}. Whenever a client requests a resource from a foreign origin, the browser automatically attaches an \code{Origin} header to the outgoing request. If the origin is permitted, the server responds with the appropriate headers authorizing the transfer. For requests considered sophisticated or high-risk — those involving non-standard HTTP methods or custom headers — the browser first issues a preflight request using the \code{OPTIONS} method to confirm that the server approves before dispatching the actual request.
+
+As far as browser extensions are concerned, the application of CORS varies depending on the privileges associated with a given component. Content scripts, running within the context of the host webpage, are subject to the CORS policies and Content Security Policy (CSP) directives set by that page. A content script without explicit host permissions must therefore adhere to the host's cross-origin rules when fetching external resources via the \code{fetch()} or \code{XMLHttpRequest} (XHR) APIs. Attempting to access a foreign origin without the appropriate CORS headers will result in the browser blocking the response to prevent unauthorized data exposure.
+
+As a practical illustration of this mechanism, the following Node.js/Express snippet 
+shows how a server can be configured to explicitly authorize requests originating from 
+a specific extension, by matching against its unique origin identifier:
+
+%The following excerpt illustrates the essential CORS configuration required to authorize requests originating from a specific extension origin.
+\begin{minted}{javascript}
+    // Example of a server allowing a specific extension origin
+    app.use((req, res, next) => {
+    // In a real scenario, [EXTENSION_ID] matches an extension's unique ID
+        res.header(
+            "Access-Control-Allow-Origin",
+            "chrome-extension://[EXTENSION_ID]"
+        );
+        res.header(
+            "Access-Control-Allow-Headers",
+            "Origin, X-Requested-With, Content-Type, Accept"
+        );
+        next();
+    });
+
+    app.get('/api/secure-data', (req, res) => {
+        res.json({
+            message: "This cross-origin data is now accessible to the extension."
+        });
+    });
+\end{minted}
+This approach allows the server to scope cross-origin access to a known, trusted extension rather than opening the resource to arbitrary origins — a meaningful distinction in production deployments where sensitive data is involved.
+
+
+\subsection{Content Security Policy (CSP)}
+The Content Security Policy (CSP) is a security mechanism designed to detect and 
+mitigate specific categories of attacks, most notably Cross-Site Scripting (XSS) and 
+data injection. In modern web environments, a CSP is enforced via HTTP response 
+headers to control which resources and operations are permitted within the browser's 
+execution context.
+
+The primary utility of a CSP lies in its ability to restrict the sources from which a web application can retrieve and execute code. Key directives include:
+\begin{itemize}
+    \item \code{script-src}: Defines authorized sources for JavaScript, preventing the 
+    execution of unauthorized or malicious scripts.
+    \item \code{connect-src}: Regulates the target origins for network requests initiated 
+    via \code{fetch()} or \code{XMLHttpRequest} (XHR).
+    \item \code{img-src} and \code{frame-src}: Restrict the origins from which images 
+    can be loaded and which URLs may be embedded within inline frames, respectively.
+\end{itemize}
+
+In the context of browser extensions, CSP enforcement introduces additional 
+complexity. Content scripts operate within the host page's security context and are 
+therefore subject to its CSP directives. A practical consequence of this is illustrated 
+by the following scenario: an extension attempting to fetch data from an external 
+server directly from a content script may be blocked by the host page's 
+\code{connect-src} policy.
+\begin{itemize}
+    \item \textbf{Blocked approach}: The content script attempts \newline
+    \code{fetch('https://ai-api.com/summary')} but the response is blocked by the 
+    site's \code{connect-src} directive.
+    \item \textbf{Recommended approach}: The content script delegates the request via 
+    message passing to a background component operating outside the host page's 
+    security context, which performs the \code{fetch()} and relays the result back.
+\end{itemize}
+The specific mechanisms underlying this delegation pattern, as well as the ways in which Manifest V3 further constrains and formalizes it, are examined in detail in \autoref{sec:mv3_delegation}.
+
+
+\subsection{Site Isolation}\label{subsec:siteIsolation}
+Site Isolation is an essential improvement in modern browsers, especially Chromium, which isolates websites at the process level\cite{SiteIsolationWeb}. Although the SOP determines the basic security principles of websites, Site Isolation ensures that these boundaries are enforced not on a software but rather at an operating system level. The idea behind it is quite simple: while logical boundaries may sometimes fail, the operating system should ensure their enforcement as the final measure.
+
+Before the concept of Site Isolation was developed, many websites were running on the same operating system process, which resulted in a number of security challenges. Specifically, any vulnerabilities in the browser rendering engine, like the possibility to perform a buffer overflow attack against the JavaScript or rendering engines, could lead to leaking memory of other websites running in the same process. By introducing Site Isolation, every website gets a separate operating system process so that a compromised renderer has no access to information about another origin.
+
+The primary utility of Site Isolation lies in its ability to mitigate sophisticated attack vectors that bypass traditional logical boundaries:
+\begin{itemize}
+    \item \textbf{Enforcement of Process Boundaries}: By placing each site in its own process, the browser ensures that even if a renderer process is compromised, the attacker cannot read sensitive data (such as cookies or passwords) belonging to a site in a different process.
+    \item \textbf{Mitigation of Side-Channel Attacks}: Site Isolation is a fundamental defense against hardware-level speculative execution vulnerabilities. Since different origins do not share a process, a malicious site cannot use speculative execution to "peek" into the memory space of a sensitive site like a webmail provider.
+    \item \textbf{Increased Browser Stability}: A secondary benefit of this architecture is stability. Because processes are isolated, a crash in one "site instance" does not cause the entire browser application to terminate.
+\end{itemize}The relationship between Site Isolation and browser extensions involves two distinct 
+layers of protection:
+\begin{itemize}
+    \item \textbf{Isolated Worlds (JavaScript level)}: Within the webpage's process, 
+    Chrome implements \textit{Isolated Worlds} for content scripts, ensuring that the 
+    extension's JavaScript environment remains separate from the page's own code — 
+    variables and functions are not mutually visible. As discussed in 
+    \autoref{sec:sop} , however, both still share the same DOM tree, which 
+    remains a significant security challenge.
+    \item \textbf{Process Isolation (architectural level)}: The extension core — 
+    comprising background service workers and popup pages — runs in a process strictly 
+    separate from both the content scripts and the host webpage. Interaction between 
+    these high-privilege components and the lower-privilege content scripts is confined 
+    to message passing, preventing any direct sharing of objects or memory.
+\end{itemize}
+The following scenarios illustrate how the isolation boundaries discussed above behave 
+in practice.
+
+\noindent\textbf{Scenario 1: Cross-site memory isolation.}
+Consider a user visiting both \newline \code{legitimate-bank.com} and \code{malicious-site.net} in separate tabs. Without Site Isolation, both sites are handled by the same renderer process; a zero-day exploit in the JavaScript engine could allow the malicious site to scan shared memory for session cookies or other sensitive cross-origin data. With Site Isolation, each site is allocated a dedicated OS process, and the memory management unit enforces a hard physical barrier between them — a guarantee that operates independently of any software-level logic.
+\emptyline\textbf{Scenario 2: Out-of-Process Iframes (OOPIFs).}
+When \code{news-portal.com} embeds an advertisement from \code{ad-network.com} via an iframe, the traditional approach places both within the same renderer process. Site Isolation moves the iframe into its own sandboxed process, preventing a malicious ad from exploiting a vulnerability to escape its frame and gain access to the parent 
+page's DOM.
+\emptyline\textbf{Scenario 3: Extension privilege separation.}
+Consider an extension that summarizes emails, deploying a content script on \code{gmail.com} while running its core logic in a background service worker. Site Isolation places these two components in separate processes, so that even if a third-party script were to exploit the page's DOM, it could not reach into the service worker's memory to extract stored credentials or privileged extension data.
+\emptyline
+In all three cases, the same principle applies: Site Isolation does not rely on software logic to guarantee confidentiality, but falls back on OS process boundaries when that logic cannot be trusted.
+
+
+\section{Evolution of Browser Security}
+Before delving into browser extensions, it is important to make a summary of the evolution and adaptation of web browsers both to new technologies and web-based attack mechanisms, so that we will be able to lean on how web extensions can still be such a powerful attack vector.
+
+\subsection{Evolution of Web Browser Architecture}
+As previously mentioned, early web browsers were characterized by a monolithic 
+structure in which the rendering engine, network stack, JavaScript runtime, and 
+user interface all operated within a single OS process. The consequences of this 
+design were twofold: any vulnerability in one component could compromise the entire 
+browser instance, and a crash anywhere in the codebase would bring down the whole 
+application.
+
+The Web itself was changing in parallel. What began as a collection of static HTML 
+pages gradually evolved into an ecosystem of rich client-side applications. Services 
+like Gmail introduced persistent sessions, asynchronous requests, and complex DOM 
+manipulation — workloads that pushed the browser far beyond its original scope and 
+dramatically expanded the attack surface exposed to potentially untrusted content.
+\noindent
+The rendering engine bore the brunt of this complexity. Handling increasingly 
+sophisticated application logic made browsers more susceptible to memory corruption 
+vulnerabilities, particularly buffer overflows, and it became clear that the 
+single-process model could no longer be sustained. The industry response was a shift 
+toward multi-process architectures built around the principle of privilege separation.
+
+In this model, browser components are distributed across separate OS processes, each 
+carrying a distinct set of responsibilities and privilege levels. The browser process 
+retained ownership of the user interface, storage, and privileged operations, while 
+renderer processes were delegated the task of interpreting and displaying web content 
+— and confined to sandboxed environments with restricted access to system resources.
+\emptyline
+The security implications of this transition were significant. A vulnerability 
+exploited within a renderer process no longer provided a direct path to the underlying 
+system; the sandbox imposed a boundary that an attacker would need to escape 
+separately. Crashes, similarly, became local events contained within the affected tab 
+rather than failures that propagated across the application.
+
+Inter-process communication mechanisms completed this picture by requiring all 
+privileged operations to pass through controlled interfaces managed by the browser 
+process. In this sense, the architecture itself became a security mechanism — one that 
+modern browsers continue to refine as the capabilities demanded of them keep growing.
+
+\subsection{Web-Based Attacks}
+The modern browser threat landscape spans a range of attack vectors that exploit 
+either the logical boundaries of the web security model or vulnerabilities in its 
+underlying implementation:
+\begin{itemize}
+    \item \textbf{Logical exploits}: Techniques such as Cross-Site Scripting (XSS) 
+    and Cross-Site Request Forgery (CSRF) attempt to circumvent the SOP by injecting 
+    unauthorized scripts or triggering unintended actions within the context of a 
+    trusted origin.
+    \item \textbf{User interaction attacks}: Clickjacking and malicious redirection 
+    deceive users into interacting with concealed UI elements, facilitating outcomes 
+    such as affiliate fraud or the delivery of Potentially Unwanted Programs (PUPs).
+    \item \textbf{Data exfiltration}: The Adversary-in-the-Browser (AitB) vector — 
+    frequently realized through malicious extensions — enables attackers to scrape 
+    sensitive data directly from the DOM, bypassing transport-layer encryption by 
+    capturing information before it is ever submitted.
+    \item \textbf{Side-channel attacks}: Vulnerabilities such as Spectre\cite{kocher2018SpectreAttacksExploiting} exposed the 
+    limits of logical isolation: hardware-level speculative execution can be exploited 
+    to leak memory contents across origin boundaries, regardless of what the SOP 
+    permits.
+\end{itemize}
+
+Mitigating these threats has increasingly become a responsibility of the browser 
+itself rather than of individual websites or users. The mechanisms discussed in 
+\autoref{sec:webSecModel} represent the current state of that effort — a layered 
+set of controls designed to contain attacks that no single policy could address alone.

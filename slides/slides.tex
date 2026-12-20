@@ -1,0 +1,624 @@
+\documentclass[aspectratio=169]{beamer}
+
+\usetheme{unito}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{comment}
+\usepackage{fontawesome5}
+\usepackage{tabularx}
+\usepackage{tikz}
+\usepackage{booktabs}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.18}
+\usepackage[table]{xcolor}
+\usetikzlibrary{overlay-beamer-styles}
+\usepackage{graphicx} % se non già presente nel preambolo
+\usetikzlibrary{calc}  % se non già presente nel preambolo
+
+% --- Code listings, consistent with the thesis's \code{} convention ---
+\usepackage{minted}
+\setminted{fontsize=\scriptsize,frame=single,breaklines}
+\newcommand{\code}[1]{\texttt{\detokenize{#1}}}
+
+
+
+\subtitle{Università degli Studi di Torino - Dipartimento di Informatica \\ Tesi di Laurea Triennale in Informatica}
+\title{Analisi del Modello dei Permessi e Vulnerabilità delle Estensioni dei Browser}
+\author{Relatore: Prof.\ Idilio Drago \qquad Candidato: Michele Scarlata}
+\date{Anno Accademico 2025/2026}
+\title[Scarlata Michele - Analisi del Modello dei Permessi e Vulnerabilità delle Estensioni dei browser]{Analisi del Modello dei Permessi e Vulnerabilità delle Estensioni dei browser}
+\begin{document}
+
+
+% ---------------------------------------------------------------
+% Title slide
+% ---------------------------------------------------------------
+\begin{frame}[plain]
+  %\setbeamertemplate{footline}{\unitoprogressbaronly}
+  \titlepage
+\end{frame}
+
+%?---------------------------------------------------------------
+%? SLIDE : INTRODUZIONE E CONTESTO
+%?---------------------------------------------------------------
+\begin{frame}{Contesto e Motivazione}
+  \begin{itemize}
+    \item Le \textbf{estensioni} ampliano le funzionalità dei browser (produttività, sicurezza, personalizzazione) ed il loro utilizzo è in costante crescita
+    \item Il \textbf{modello dei permessi} definisce le capacità e i limiti delle estensioni
+    \item L'accesso a \textbf{dati sensibili} e API privilegiate introduce una nuova superficie di attacco
+    \end{itemize}
+\end{frame}
+
+
+\begin{frame}{Alcuni casi degni di nota}
+  \begin{center}
+  \begin{tikzpicture}
+    \begin{axis}[
+      ybar,
+      bar width=0.8cm,
+      width=0.65\textwidth,
+      height=4.2cm,
+      symbolic x coords={2019,2021,2024,2025},
+      xtick=data,
+      ymin=0,
+      ymax=6.5,
+      ylabel={Utenti (milioni)},
+      ylabel style={font=\scriptsize},
+      tick label style={font=\scriptsize},
+      nodes near coords,
+      nodes near coords style={font=\scriptsize},
+      every node near coord/.append style={anchor=south},
+      bar shift=0pt,
+      axis lines*=left,
+      enlarge x limits=0.2,
+      ]
+      \addplot[fill=unitored, draw=unitored] coordinates {
+        (2019,4)
+        (2021,2)
+        (2024,3.7)
+        (2025,5.6)
+      };
+    \end{axis}
+  \end{tikzpicture}
+  \end{center}
+  \footnotesize
+  \begin{center}
+  DataSpii (2019) \(\cdot\) The Great Suspender (2021) \(\cdot\) Cyberhaven (2024) \(\cdot\) ShadyPanda (2025) \\  
+  \end{center}
+
+  \vspace{0.3cm}
+  {\color{unitogray}\hrule height 0.4pt}
+  \vspace{0.15cm}
+  {\scriptsize\itshape\color{unitogray}
+  Nota: casi noti e pubblicamente documentati; non rappresenta il danno complessivo del fenomeno, per il quale non esistono dati aggregati ufficiali.}
+\end{frame}
+
+
+
+%?---------------------------------------------------------------
+%? SLIDE : OBBIETTIVO DELLA TESI
+%?---------------------------------------------------------------
+\begin{frame}{Obiettivi della tesi}
+  \begin{itemize}
+    \item \textbf{Valutare l'efficacia} dei modelli di autorizzazione \textbf{contro abusi}, escalation di privilegi e accessi non autorizzati
+    \item \textbf{Analizzare architettura}, permessi e implicazioni pratiche delle estensioni browser
+    \item \textbf{Confrontare i modelli di permessi} tra i principali browser
+    \item \textbf{Identificare rischi} e discutere contromisure
+  \end{itemize}
+\end{frame}
+
+
+
+\begin{frame}{Metodologia adottata}
+  \vspace{1cm}
+  % L'analisi ha seguito un approccio che ha combinato analisi teorica a sperimentazioni tramite Proof-of-Concept su alcuni dei rischi e vulnerabilità riscontrati.
+
+  L'analisi ha seguito un approccio che ha combinato analisi teorica a sperimentazioni tramite \textbf{Proof-of-Concept}, uno \textbf{per ciascun vettore di attacco principale} individuato nell'analisi teorica.
+
+
+  \vspace{0.5cm}
+  \begin{center}
+    \begin{tabular}{cccc}
+      \includegraphics[height=1.6cm]{images/chromium_logo.png} &
+      \includegraphics[height=1.6cm]{images/chrome_logo.png} &
+      \includegraphics[height=1.6cm]{images/edge_logo.png} &
+      \includegraphics[height=1.6cm]{images/firefox_logo.png} \\[0.3cm]
+      \footnotesize Chromium &
+      \footnotesize Chrome &
+      \footnotesize Edge &
+      \footnotesize Firefox \\
+    \end{tabular}
+  \end{center}
+\end{frame}
+
+
+
+%?---------------------------------------------------------------
+%? SLIDE : ARCHITETTURA DI UN'ESTENSIONE
+%?---------------------------------------------------------------
+\begin{comment}
+  \begin{frame}{Architettura di un'estensione}
+\begin{itemize}
+    \item \texttt{manifest.json}: definisce metadati, permessi e componenti dell'estensione
+    \item \texttt{background.js}: gestisce la logica in background e l'accesso alle API privilegiate
+    \item \texttt{content.js}: iniettato nelle pagine web, interagisce con il DOM
+    \item \texttt{popup.html}: interfaccia mostrata all'apertura dell'estensione
+    \item \texttt{options.html}: pagina di configurazione dell'estensione
+\end{itemize}
+\end{frame}
+\end{comment}
+
+
+\begin{frame}[fragile]{Manifest: MV2 vs MV3}
+  
+  \code{manifest.json}: \textbf{metadati}, \textbf{permessi} e \textbf{componenti} dell'estensione
+  \vspace{0.5cm}
+  \begin{columns}[T]
+    \begin{column}{0.48\textwidth}
+      \begin{uncoverenv}<2->
+      \textbf{MV2}
+      \begin{minted}[fontsize=\small, frame=single, breaklines]{json}
+"manifest_version": 2,
+"permissions": [
+  "webRequest",
+  "webRequestBlocking",
+  "<all_urls>"
+],
+"background": {
+  "scripts": ["background.js"],
+  "persistent": true
+}
+      \end{minted}
+      \end{uncoverenv}
+    \end{column}
+    \begin{column}{0.48\textwidth}
+      \begin{uncoverenv}<3->
+        \textbf{MV3}
+        \begin{minted}[fontsize=\small, frame=single, breaklines]{json}
+"manifest_version": 3,
+"permissions": [
+  "declarativeNetRequest"
+],
+"host_permissions": [
+  "<all_urls>"
+],
+"background": {
+  "service_worker": "background.js"
+}
+        \end{minted}
+      \end{uncoverenv}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+
+
+\begin{frame}[label=v2]{Architettura di un'estensione}
+  \begin{columns}[T]
+    \begin{column}{0.30\textwidth}
+      \begin{block}{\texttt{background.js}:}
+        gestisce la logica in background e l'accesso alle API privilegiate
+      \end{block}
+    \end{column}
+    \begin{column}{0.30\textwidth}
+      %\uncover<2->{
+        \begin{block}{\texttt{content.js}:}
+        iniettato nelle pagine web, interagisce con il DOM
+        \end{block}
+      %}
+    \end{column}
+    \begin{column}{0.30\textwidth}
+      %\uncover<3->{
+        \begin{block}{\texttt{popup.html}:}
+          interfaccia mostrata all'apertura dell'estensione
+        \end{block}
+      %}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+
+\begin{frame}[fragile]{Architettura multi-processo e posizionamento delle estensioni}
+\begin{center}
+  \resizebox{!}{0.65\textheight}{%
+  \begin{tikzpicture}[
+    proc/.style={draw, thick, rounded corners, minimum width=4cm, minimum height=2.8cm, align=center},
+    inner/.style={draw, fill=blue!30, minimum width=3cm, minimum height=0.8cm, align=center, font=\small},
+    ext/.style={draw, fill=yellow!40, dashed, minimum width=3cm, minimum height=0.8cm, align=center, font=\small},
+    label/.style={font=\bfseries},
+    >=stealth
+  ]
+
+  % Browser Process (root)
+  \node[proc] (browser) at (6,4.5) {};
+  \node[label] at (6,5.6) {Browser Process};
+  \node[inner] (bp-core) at (6,4.5) {Process\\Management};
+
+  % Renderer Process 1
+  \node[proc] (r1) at (0,0) {};
+  \node[label] at (0,1) {Renderer Process};
+  \node[inner] (page1) at (0,0.3) {Page (DOM)};
+  \node[ext] (cs1) at (0,-0.7) {Content Script};
+
+  % Renderer Process 2
+  \node[proc] (r2) at (6,0) {};
+  \node[label] at (6,1) {Renderer Process};
+  \node[inner] (page2) at (6,0.3) {Page (DOM)};
+  \node[ext] (cs2) at (6,-0.7) {Content Script};
+
+  % Extension Process (single, shared)
+  \node[proc] (ext-proc) at (12,0) {};
+  \node[label] at (12,1) {Extension Process};
+  \node[ext] (sw) at (12,0) {Service Worker};
+
+  % IPC connections from Browser Process
+  \draw[<->, thick] (browser.south) to[out=200,in=90] node[near start, left, yshift=-6pt, font=\footnotesize] {IPC} (r1.north);
+  \draw[<->, thick] (browser.south) -- node[right, font=\footnotesize] {IPC} (r2.north);
+  \draw[<->, thick] (browser.south) to[out=-20,in=90] node[near start, right, yshift=-6pt, font=\footnotesize] {IPC} (ext-proc.north);
+
+  \end{tikzpicture}%
+  }
+\end{center}
+\end{frame}
+
+
+%?---------------------------------------------------------------
+%? SLIDE : VETTORI DI ATTACCO
+%?---------------------------------------------------------------
+\begin{frame}[label=attack1]{Vettori di attacco e vulnerabilità }
+  \begin{columns}[T]
+    \begin{column}{0.48\textwidth}
+      \begin{block}{Vettori di attacco più comuni:}
+      \begin{itemize}
+        \item \textbf{Accesso a dati sensibili}
+        \item \textbf{Privilege escalation}
+      \end{itemize}
+    \end{block}
+    \end{column}
+    \begin{column}{0.48\textwidth}
+      \uncover<2->{
+        \begin{block}{Vulnerabilità a \textbf{code injection}:}
+        \begin{itemize}
+          \item \textbf{XSS} nei content script
+          \item utilizzo di \texttt{eval()}
+        \end{itemize}
+      \end{block}
+      }
+    \end{column}
+  \end{columns}
+\end{frame}
+
+
+
+%?---------------------------------------------------------------
+%? SLIDE : POC1
+%?---------------------------------------------------------------
+\begin{frame}{PoC1 — Credential and Session Harvesting}
+  Il content script, iniettato automaticamente su ogni pagina tramite \texttt{<all\_urls>},
+  raccoglie dati sensibili attraverso quattro tecniche concorrenti:
+  \begin{itemize}
+    \item \textbf{Form submission} 
+    \item \textbf{Campi OTP} 
+    \item \textbf{DOM dinamico} 
+    \item \textbf{Storage e cookie} 
+  \end{itemize}
+  \vspace{0.5cm}
+  \uncover<2->{
+    Raccolta completata con successo su tutte le categorie testate (form HTML,
+    SPA, autofill, OTP/2FA). 
+    % Nessun avviso visibile all'utente.
+    % Comportamento identico su Chrome e Firefox.
+  }
+\end{frame}
+
+
+%?---------------------------------------------------------------
+%? SLIDE : POC2 CONFRONTO
+%?---------------------------------------------------------------
+\begin{frame}{PoC2 — Confronto MV2 vs. MV3}
+  \begin{columns}[T]
+    \begin{column}{0.48\textwidth}
+      \begin{block}{\textbf{MV2} — \code{webRequest}}
+      \begin{itemize}
+        \item Listener sincrono su \code{onBeforeSendHeaders}
+        \item Accesso completo a header e corpo della richiesta
+        \item Logica arbitraria a runtime
+      \end{itemize}
+    \end{block}
+    \end{column}
+    \begin{column}{0.48\textwidth}
+      \begin{block}{\textbf{MV3} — \code{declarativeNetRequest}}
+      \begin{itemize}
+        \item Regole statiche valutate dal browser
+        \item Nessun codice eseguito durante l'intercettazione
+        \item Condizioni limitate a URL e tipo di risorsa
+      \end{itemize}
+      \end{block}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+
+
+%?---------------------------------------------------------------
+%? SLIDE : POC2 RISULTATI
+%?---------------------------------------------------------------
+\begin{comment}
+\begin{frame}{PoC2 — Request Interception and Response \\ Manipulation}
+  %Entrambe le varianti iniettano correttamente il proprio header, l'esito osservabile è identico. La differenza emerge solo su operazioni più avanzate:
+  Per entrambe le varianti, l'esito minimo osservabile è identico.
+
+    \vspace{0.5cm}
+    \par
+    La differenza emerge solo su operazioni più avanzate:
+  \begin{itemize}
+    \item \textbf{Ispezione degli header:} MV3 modifica per nome, non legge il valore contenuto
+    %Un token \code{Authorization} non è osservabile né esfiltabile
+    \item \textbf{Logica condizionale:} regole MV3 incondizionate; MV2 ramificava sullo stato della richiesta
+    \item \textbf{Corpo della richiesta:} inaccessibile in MV3, disponibile in MV2
+    % tramite \code{details.requestBody}
+    \item \textbf{Header di risposta:} rimozione della \code{Content-Security-Policy} tecnicamente impossibile in MV3
+    %  \code{declarativeNetRequest} non espone alcun hook su \code{onHeadersReceived}. 
+  \end{itemize}
+\end{frame}
+\end{comment}
+
+\begin{frame}{PoC2 — Request Interception and Response \\ Manipulation}
+  \footnotesize
+    Per entrambe le varianti, l'esito minimo osservabile è identico.
+
+    \vspace{0.5cm}
+    La differenza emerge solo su operazioni più avanzate:
+
+    \vspace{0.3cm}
+  \renewcommand{\arraystretch}{1.3}
+  \setlength{\tabcolsep}{6pt}
+  \centering
+  \begin{tabularx}{\textwidth}{@{}lXX@{}}
+    \rowcolor{unitored}
+    \textcolor{white}{\textbf{Aspetto}} & \textcolor{white}{\textbf{MV2}} & \textcolor{white}{\textbf{MV3}} \\
+    \rowcolor{unitogray!12}
+    \textbf{Ispezione header} &
+      Lettura e modifica completa &
+      Modifica per nome. \newline Il valore non è leggibile né esfiltrabile\\
+    \textbf{Logica condizionale} &
+      Ramificazione possibile sullo stato della richiesta &
+      Regole statiche, applicate incondizionatamente \\
+    \rowcolor{unitogray!12}
+    \textbf{Corpo della richiesta} &
+      Accessibile tramite \newline \code{details.requestBody} &
+      Non accessibile \\
+    \textbf{Header di risposta} &
+      Modificabile senza restrizioni &
+      Tecnicamente impossibile \\
+  \end{tabularx}
+\end{frame}
+
+%?---------------------------------------------------------------
+%? SLIDE : POC 3
+%?---------------------------------------------------------------
+\begin{frame}[fragile]{PoC3 — Unvalidated postMessage}
+  \texttt{content.js} ascolta messaggi senza validare l'origine:
+  \begin{minted}{javascript}
+// content.js
+window.addEventListener("message", (event) => {
+  if (event.data.action === "historyResult") {
+    document.getElementById("output").innerText =
+      JSON.stringify(event.data.results, null, 2);
+  }
+});
+  \end{minted}
+  \vspace{0.2cm}
+  \uncover<2->{
+  Qualsiasi pagina web può inviare un messaggio con \code{action: "historyResult"} e ricevere in risposta la cronologia dell'utente.
+  }
+\end{frame}
+
+
+\begin{frame}[fragile]{PoC3 --- Privileged API Exposure}
+\begin{center}
+  \resizebox{\textwidth}{!}{%
+  \begin{tikzpicture}[
+    box/.style={draw, fill=blue!30, minimum width=2.2cm, minimum height=0.9cm, align=center, font=\small},
+    corebox/.style={draw, fill=white, minimum width=2.6cm, minimum height=1.1cm, align=center, font=\bfseries\large},
+    apibox/.style={draw, fill=yellow!40, minimum width=2.6cm, minimum height=1.1cm, align=center, font=\bfseries\large},
+    >=stealth
+  ]
+
+  % Bottom row: process-level components
+  \node[corebox] (cs) at (0,0) {Content\\Script};
+  \node[corebox] (sw) at (5.5,0) {Service\\Worker};
+  \node[apibox] (api) at (11.5,0) {Privileged\\API};
+
+  % Bidirectional message bridge
+  \draw[->, thick] ($(cs.east)+(0,0.2)$) -- ($(sw.west)+(0,0.2)$);
+  \draw[->, thick] ($(sw.west)-(0,0.2)$) -- ($(cs.east)-(0,0.2)$);
+  \node[font=\footnotesize] at (2.75,0.5) {\code{postMessage}};
+  \node[font=\footnotesize] at (2.75,-0.5) {\code{postMessage}};
+
+  % Service worker invokes privileged API
+  \draw[->, thick] (sw.east) -- (api.west);
+  \node[font=\footnotesize] at (8.5,0.75) {\code{chrome.history.search()}};
+
+  % Process boundary separator
+  \draw[dashed] ($(cs.east)!0.5!(sw.west)$) ++(0,-1.1) -- ++(0,2.2)
+    node[pos=0, below, font=\footnotesize] {\textbf{Process Boundary}};
+
+  % Top: DOM and attacker
+  \node[box] (dom) at (0,2.6) {\textbf{Page DOM}};
+  \node[font=\small] (att) at (-2.8,2.6) {Attacker};
+  \draw[<-, thick] (dom.west) -- (att.east);
+
+  % Isolated world boundary
+  \draw[dashed] (-2.5,1.3) -- (1.3,1.3)
+    node[pos=0.6, above, font=\footnotesize] {\textbf{Isolated World}};
+
+  % Content script reads from DOM
+  \draw[->, thick] (cs.north) -- (dom.south);
+
+  \end{tikzpicture}%
+  }
+\end{center}
+\end{frame}
+
+
+%?---------------------------------------------------------------
+%? SLIDE : OSSERVAZIONI SUI RISULTATI
+%?---------------------------------------------------------------
+\begin{frame}{Osservazioni sui risultati}
+  \begin{itemize}
+    \item[\faEyeSlash] \textbf{Utente ignaro} di cosa stia accadendo
+    \item[\faIcon{shield-alt}] \textbf{Restrizioni} di MV3 \textbf{non sufficienti}
+    \item[\faBullseye] \textbf{Estensioni} possono a loro volta essere \textbf{vittime}
+    \item[\faIcon{equals}] \textbf{Nessuna differenza sostanziale} tra browser Chromium-based e Firefox
+  \end{itemize}
+\end{frame}
+
+
+
+
+
+\begin{comment}
+%?---------------------------------------------------------------
+%? SLIDE : PROPOSTE PER MIGLIORARE LA SICUREZZA (Browser)
+%?---------------------------------------------------------------
+\begin{frame}{Proposte per la sicurezza --- Browser}
+  \begin{columns}[T]
+    \column{0.33\textwidth}
+    \centering
+    {\Large\faSlidersH}\\[0.3cm]
+    \small Granularità dei permessi
+
+    \column{0.33\textwidth}
+    \centering
+    {\Large\faBell}\\[0.3cm]
+    \small Richiesta dinamica dei permessi
+
+    \column{0.33\textwidth}
+    \centering
+    {\Large\faSearch}\\[0.3cm]
+    \small Controllo in tempo reale
+  \end{columns}
+\end{frame}
+
+
+%?---------------------------------------------------------------
+%? SLIDE : PROPOSTE PER MIGLIORARE LA SICUREZZA (Sviluppatori)
+%?---------------------------------------------------------------
+\begin{frame}{Proposte per la sicurezza --- Sviluppatori}
+  \begin{itemize}
+    \item Privilegi minimi
+    \item Validazione input, validazione dei contenuti
+    \item API restrittive
+  \end{itemize}
+\end{frame}
+
+
+\begin{frame}{Proposte per la sicurezza --- Sviluppatori}
+  \begin{center}
+  \begin{tikzpicture}[
+    stepbox/.style={draw, thick, rounded corners, fill=blue!30, minimum width=3.4cm, minimum height=1.8cm, align=center, font=\small},
+    >=stealth
+  ]
+    % Bounding box fisso, invisibile, presente in ogni overlay
+    \path (-1.9,-1) rectangle (11.3,1);
+
+    \node<1->[stepbox] (a) at (0,0) {\faLock\\[0.2cm]\textbf{Privilegi minimi}};
+    \node<2->[stepbox] (b) at (4.7,0) {\faCheckDouble\\[0.2cm]\textbf{Validazione}\\input e contenuti};
+    \node<3->[stepbox] (c) at (9.4,0) {\faBan\\[0.2cm]\textbf{API restrittive}};
+    \draw<2->[->, thick] (a) -- (b);
+    \draw<3->[->, thick] (b) -- (c);
+  \end{tikzpicture}
+  \end{center}
+\end{frame}
+\end{comment}
+
+\begin{frame}{Proposte per la Sicurezza}
+  \begin{block}{\textbf{Browser}}
+    \begin{columns}[T]
+      \column{0.33\textwidth}
+      \centering
+      {\Large\faSlidersH}\\[0.3cm]
+      \small Granularità dei permessi
+
+      \column{0.33\textwidth}
+      \centering
+      {\Large\faBell}\\[0.3cm]
+      \small Richiesta dinamica dei permessi
+
+      \column{0.33\textwidth}
+      \centering
+      {\Large\faSearch}\\[0.3cm]
+      \small Controllo in tempo reale
+    \end{columns}
+  \end{block}
+
+  \vspace{0.3cm}
+
+  \begin{block}{\textbf{Sviluppatori}}
+    \begin{columns}[T]
+      \column{0.33\textwidth}
+      \centering
+      {\Large\faLock}\\[0.3cm]
+      \small Privilegi minimi
+
+      \column{0.33\textwidth}
+      \centering
+      {\Large\faCheckDouble}\\[0.3cm]
+      \small Validazione input e contenuti
+
+      \column{0.33\textwidth}
+      \centering
+      {\Large\faBan}\\[0.3cm]
+      \small API restrittive
+    \end{columns}
+  \end{block}
+\end{frame}
+
+
+
+%?---------------------------------------------------------------
+%? SLIDE : CONCLUSIONI
+%?---------------------------------------------------------------
+\begin{frame}{Conclusioni e Sviluppi Futuri}
+  \begin{block}{\textbf{Conclusioni}}
+  \begin{itemize}
+    \item Minaccia concreta ed attuale
+    \item Attuale modello dei permessi è troppo ampio
+  \end{itemize}
+  \end{block}
+
+\vspace{0.3cm}
+  \uncover<2->{
+  \begin{block}{\textbf{Sviluppi Futuri}}
+  \begin{itemize}
+    \item Sviluppo strumenti di prevenzione e rilevazione
+    \item Ricerca di un Modello dei Permessi granulare
+  \end{itemize}
+  \end{block}
+  }
+\end{frame}
+
+
+
+%?---------------------------------------------------------------
+%? SLIDE : GRAZIE
+%?---------------------------------------------------------------
+\begin{frame}[c,plain]
+  \setbeamertemplate{footline}{\unitoprogressbaronly}
+  \begin{center}
+    {\includegraphics[height=4cm]{\unitologo}}\\
+
+    \vspace{1cm}
+    
+    {\Huge\bfseries Grazie}
+    %\vspace{0.4cm}
+
+    %{\large Domande?}
+  \end{center}
+\end{frame}
+
+
+
+\end{document}

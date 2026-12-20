@@ -1,0 +1,147 @@
+% =========================
+% Encoding & language
+% =========================
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[italian,english]{babel}
+
+% =========================
+% Page layout
+% =========================
+\usepackage[a4paper,margin=2.5cm]{geometry} % Mi hanno detto che spesso si usa fare 3 cm?
+\usepackage{setspace}
+\onehalfspacing
+
+% =========================
+% Mathematical symbols
+% =========================
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{amsthm}
+
+% =========================
+% Graphics
+% =========================
+\usepackage{graphicx}
+\usepackage{float} % per usare [H]
+\usepackage{subcaption}
+
+% =========================
+% Tables
+% =========================
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{tabularx}
+
+% =========================
+% Diagrams
+% =========================
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta, positioning, fit, backgrounds}
+
+% =========================
+% Code listings
+% =========================
+\usepackage{minted}
+\usepackage{xcolor}
+
+\setminted{
+    fontsize=\small,
+    linenos,
+    breaklines,
+    frame=single
+}
+
+% =========================
+% Links
+% =========================
+\usepackage{hyperref}
+\hypersetup{
+    colorlinks=true,
+    linkcolor=black,
+    citecolor=blue,
+    urlcolor=blue
+}
+
+% =========================
+% Advanced citations
+% =========================
+\usepackage{csquotes}
+\usepackage[
+    backend=biber,
+    style=ieee, % eventually, try numeric
+    sorting=ynt]{biblatex}
+\addbibresource{bibliography.bib}
+\AtEveryBibitem{
+    \clearfield{urldate}
+}
+% Set size to small for bibliography
+\renewcommand{\bibfont}{\small}
+
+% Also suppress any printed urldate formatting (some styles still format it)
+\DeclareFieldFormat{urldate}{}
+% =========================
+% Figure e caption
+% =========================
+\usepackage{caption}
+\captionsetup{font=small,labelfont=bf}
+
+% =========================
+% Chapter and section titles
+% =========================
+\usepackage{titlesec}
+\titleformat{\chapter}[block]
+    {\normalfont\bfseries}
+    {\Huge\thechapter\enspace\Large\textbar}
+    {0.8em}
+    {\large\scshape}
+    []
+\titleformat{\section}
+    {\normalfont\Large\bfseries}
+    {\thesection}
+    {0.8em}
+    {}
+\titleformat{\subsection}
+    {\normalfont\large\bfseries}
+    {\thesubsection}
+    {0.8em}
+    {}
+
+
+
+% =========================
+% Header / footer
+% =========================
+\usepackage{fancyhdr}
+\setlength{\headheight}{14.5pt}
+\pagestyle{fancy}
+\fancyhf{}
+\renewcommand{\chaptermark}[1]{\markboth{\thechapter\enspace\textbar\enspace\textsc{#1}}{}}
+\fancyhead[LE,RO]{\thepage}
+\fancyhead[LO,RE]{\nouppercase{\leftmark}}
+\fancypagestyle{plain}{%
+    \fancyhf{}
+    \renewcommand{\headrulewidth}{0.4pt}
+    \fancyhead[LE,RO]{\thepage}
+    \fancyhead[LO,RE]{\nouppercase{\leftmark}}
+}
+
+% =========================
+% Custom commands
+% =========================
+\newcommand{\code}[1]{\texttt{\detokenize{#1}}}
+\newcommand{\TODO}[1]{\textcolor{red}{TODO: #1}}
+\newcommand{\blankemptypage}{%
+	\clearpage
+	\thispagestyle{empty}
+	\null
+	\clearpage
+}
+\newcommand{\emptyline}{
+    \newline\newline\noindent
+}
+% =========================
+% Compact sections
+% =========================
+\titlespacing*{\chapter}{0pt}{0pt}{1.5em}
+

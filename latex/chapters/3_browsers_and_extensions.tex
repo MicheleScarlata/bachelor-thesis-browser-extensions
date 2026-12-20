@@ -1,0 +1,403 @@
+To understand the threats web extensions can pose, it is first necessary to
+examine their core components and operational mechanisms. Building on the
+browser architecture and security foundations discussed in
+\autoref{chap:background}, this chapter outlines the main components of web
+extensions, their permission models, and the capabilities acquired upon
+installation, as well as how different browsers govern their behavior. This
+analysis forms the basis for understanding how extensions can be weaponized
+in subsequent chapters.
+
+\section{How Extensions Were Added to Web Browsers}
+
+Browser extensions embody a fundamental paradox: they are designed to extend
+native browser functionality and improve the user experience, yet to do so
+they must operate with privileges that frequently circumvent the web's core
+security boundaries.
+\emptyline
+Extensions were conceived as self-contained code packages that enable users
+to customize browser behavior on specific websites or across an entire
+browsing session. Their primary appeal lies in productivity enhancement and
+the integration of tools directly into the user's workflow, including:
+\begin{itemize}
+    \item \textbf{Ad blocking}: Tools such as \textit{AdGuard AdBlocker}\footnote{\url{https://chromewebstore.google.com/detail/adguard-adblocker/bgnkhhnnamicmpeenaelnjfhikgbkllg}} filter
+    advertisements and tracking scripts.
+    \item \textbf{Password managers}: Solutions like \textit{Bitwarden}\footnote{\url{https://chromewebstore.google.com/detail/bitwarden-password-manage/nngceckbapebfimnlniiiahkandclblb}} automate
+    credential filling and secure storage.
+    \item \textbf{API and tooling expansion}: Extensions support developer
+    utilities, machine translation services, and, more recently, generative
+    AI assistants embedded directly in the browser.
+\end{itemize}
+These ecosystems have grown substantially around major distribution platforms
+such as the Chrome Web Store and Mozilla Add-ons, collectively hosting
+hundreds of thousands of packages.
+\emptyline
+Unlike standard web pages, extensions operate under a privileged execution
+model that introduces a significant trust management challenge. Depending on
+the permissions granted, extension components may access:
+\begin{itemize}
+    \item \textbf{DOM manipulation}: Content scripts can read and modify any
+    element on visited pages, including sensitive data entered by the user.
+    \item \textbf{Critical browser data}: Extensions can request permissions
+    to read cookies, browsing history, and tab metadata.
+    \item \textbf{Background execution}: Persistent scripts running
+    independently of any active page allow extensions to maintain state and
+    handle network communications continuously.
+\end{itemize}
+Once permissions are granted, the browser cannot generally distinguish
+between a legitimate and a malicious operation, placing the burden of trust
+entirely on the user.
+\emptyline
+This broad attack surface exposes meaningful risks to data confidentiality
+and integrity:
+\begin{itemize}
+    \item \textbf{Same-Origin Policy (SOP) bypass}: Operating at the DOM
+    level, extensions can extract data across origins that would otherwise
+    remain isolated, enabling Adversary-in-the-Browser (AitB) attacks.
+    \item \textbf{Sensitive data exfiltration}: Malicious extensions can
+    intercept credentials and payment information before encryption occurs,
+    or exploit conditions such as \textit{Plaintext Visible}, where passwords
+    are exposed in plain text within the HTML source.
+    \item \textbf{Supply-chain attacks}: Widely deployed legitimate
+    extensions can be acquired by malicious actors or compromised through
+    hijacked developer accounts, silently distributing malicious code via
+    routine updates.
+\end{itemize}
+\noindent
+To mitigate these risks, browsers have introduced more granular permission
+systems, stricter review processes, and a security-oriented architectural
+redesign known as Manifest V3 (MV3). Its key measures include:
+\begin{itemize}
+    \item \textbf{Ban on remotely hosted code}: All extension logic must be
+    bundled within the submitted package, enabling complete static analysis
+    and eliminating so-called \textit{bait-and-switch} attacks.
+    \item \textbf{Replacement with Service Workers}: Persistent background
+    pages have been replaced by event-driven service workers, reducing
+    resource consumption and narrowing the persistence window available to
+    malicious code.
+    \item \textbf{Restriction of dangerous APIs}: The blocking variant of the
+    \code{webRequest} API, which allowed interception of arbitrary network
+    traffic, has been superseded by \code{declarativeNetRequest},
+    wherein extensions declare filtering rules without directly accessing
+    sensitive network data.
+    \item \textbf{Strict Content Security Policy}: MV3 prohibits constructs
+    such as \code{eval()}, preventing the dynamic assembly and execution of
+    scripts at runtime.
+\end{itemize}
+\noindent
+Although MV3 represents a meaningful advancement in browser security and
+privacy, ongoing research shows that attackers continue to adapt — for
+instance, by abusing web-accessible resources to preserve malicious
+capabilities within the constraints of the new framework.
+\section{Structure and Components of a Web Extension}
+
+The architecture of browser extensions is designed to balance extensibility
+with user security, though this structure inherently creates a privilege
+paradox. An extension is a package of files --- HTML, CSS, JavaScript, and
+multimedia resources --- distributed with the \code{.crx} file extension and
+identified by a unique 32-character ID derived from the developer's public
+key.
+\emptyline
+Rather than a unified entity, an extension consists of several components
+operating under distinct privilege levels and execution contexts, coordinating
+their actions through a message-passing system\footnote{See \cite{ArchitectureChromeExtension} for a  more comprehensive treatment of privilege separation in extension architectures.}.
+
+
+\subsection{Manifest File (V2 and V3)}\label{sec:mv3_delegation}
+The manifest file (\code{manifest.json}) is the authoritative configuration
+entry point for any browser extension. Parsed before any extension code
+executes, it declares metadata, requested permissions, and the structural
+components of the extension\cite{ManifestFileFormat}. Because the browser enforces permissions and
+component boundaries based entirely on the manifest, its contents are a
+primary determinant of an extension's attack surface.
+\emptyline
+The transition from Manifest V2 (MV2) to Manifest V3 (MV3)\cite{MigrateManifestV3} was motivated by
+Google's stated goals of improving privacy, security, and performance. The
+resulting changes carry significant implications for both offensive and
+defensive extension capabilities, and are therefore examined in detail below.
+
+\paragraph{Key Architectural Differences}
+
+\begin{itemize}
+
+    \item \textbf{Background Execution Model:} MV2 permitted persistent
+    background pages: long-lived JavaScript contexts that remained active for
+    the duration of the browser session. This model facilitated stealthy
+    persistence, as malicious extensions could maintain continuous execution
+    and state without user interaction. MV3 replaces persistent background
+    pages with \textbf{service workers}, which are event-driven and terminate
+    after a period of inactivity. While this limits persistent in-memory
+    state, it does not eliminate background execution; it merely fragments it
+    across discrete activations, introducing new challenges for forensic
+    analysis.
+    \emptyline
+    Because service workers reside in a privileged context separate from the
+    host page's environment, they are exempt from that page's CSP and CORS
+    constraints. This allows them to perform network requests to any domain
+    declared in the extension's manifest host permissions. In practice,
+    content scripts commonly delegate network operations to the service worker
+    via message passing: the content script sends a request, the service
+    worker executes the \code{fetch()} call, and the response is relayed back.
+    This delegation pattern is an architectural necessity, but also a vector
+    that can be abused to route sensitive data out of the browser without the
+    host page's knowledge.
+
+    \item \textbf{Remote Code Execution:} MV2 permitted extensions to fetch
+    and execute remotely hosted JavaScript at runtime via \code{eval()} and
+    dynamic script loading. A store-reviewed extension could therefore alter
+    its behavior post-installation by pulling adversarial logic from a remote
+    server. MV3 prohibits all remote code execution; all executable logic must
+    be bundled within the extension package at submission time, enabling static
+    analysis by store review processes.
+    \emptyline
+    MV3 enforces a strict Content Security Policy that explicitly disallows
+    \code{unsafe-eval} and \code{unsafe-inline}, effectively disabling
+    \code{eval()}, \code{new Function()}, and other string-based code
+    execution methods. Attempting to call \code{eval()} in an MV3 extension
+    triggers a runtime \code{EvalError}. To preserve complex logic that
+    historically relied on \code{eval()}, developers must either refactor
+    their code to be fully static, or employ a sandboxed page --- an isolated
+    context that permits \code{eval()} but is cut off from all browser APIs
+    and the DOM. A typical MV3 CSP declaration restricting execution to
+    bundled scripts only appears as follows:
+\begin{minted}{json}
+{
+  "manifest_version": 3,
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'self'"
+  }
+}
+\end{minted}
+
+\noindent Here, \code{script-src 'self'} restricts script execution to those bundled
+within the extension package, blocking both inline scripts and \code{eval()}, while
+\code{object-src 'self'} prevents the loading of external plugins or embedded objects.
+
+    \item \textbf{Network Request Interception:} The most security-relevant
+    change between MV2 and MV3 is the deprecation of the blocking
+    \code{webRequest} API. Under MV2, extensions could intercept, inspect,
+    and modify arbitrary network traffic in real time --- a capability
+    exploited by both legitimate security tools and malicious extensions
+    performing credential harvesting or session hijacking. MV3 replaces this
+    with \code{declarativeNetRequest} (DNR), in which the extension declares
+    static filtering rules that the browser engine evaluates internally,
+    without exposing request or response content to extension code. This
+    substantially reduces the network-layer attack surface, though it also
+    constrains legitimate inspection tools and advanced content blockers.
+
+    \item \textbf{Content Security Policy (CSP):} Beyond the \code{eval()}
+    restrictions noted above, the stricter default CSP in MV3 mitigates a
+    class of second-order injection attacks in which a compromised extension
+    page could itself be leveraged for further script injection.
+
+    \item \textbf{Permission Granularity:} MV3 introduces \textit{optional
+    host permissions}, which must be granted by the user at runtime rather
+    than declared statically at installation. This reduces the ambient
+    privilege level of extensions and limits the blast radius of a compromised
+    extension, since host access is no longer unconditional.
+
+    \item \textbf{Abuse of Web-Accessible Resources:} Extensions may declare
+    certain resources as web-accessible to enable interaction with host pages.
+    Improper configuration of this feature exposes extension components to
+    untrusted origins, creating opportunities for privilege escalation and
+    malicious script execution. Depending on the extension's design, such
+    weaknesses may lead to the theft of sensitive data, including session
+    tokens or user credentials.
+
+\end{itemize}
+\paragraph{Security Implications of the Transition}
+
+From a threat modeling perspective, MV3 addresses several well-documented
+attack vectors --- remote code injection, persistent background processes,
+and broad network interception --- at the cost of reducing the capability
+ceiling for both malicious and legitimate extensions equally. The declarative
+model represents a deliberate shift of trust from extension code to the
+browser engine itself, narrowing but not eliminating the extension as an
+attack surface.
+\emptyline
+\noindent
+MV2 support is not uniformly deprecated across browsers. Mozilla Firefox
+retains MV2 support indefinitely and preserves the blocking
+\code{webRequest} API\cite{sullivan2024ManifestV3Manifest}, meaning the threat landscape for MV2-based extensions
+remains active outside of Chrome and Chromium-derived environments.
+
+\subsection{Extension Components and Execution Contexts}
+
+The main components operating within this architecture are:
+
+\begin{itemize}
+
+    \item \textbf{Background Scripts / Service Workers:} The privileged core
+    of the extension. They have no access to the DOM of web pages and cannot
+    render a user interface, but they have access to the full suite of browser
+    APIs --- such as \code{tabs}, \code{cookies}, and \code{bookmarks} --- and
+    can issue cross-origin network requests to any domain declared in the
+    manifest.
+
+    \item \textbf{Content Scripts:} JavaScript files injected directly into
+    the context of visited web pages. They have full access to the DOM,
+    allowing them to read and modify page content, including form fields,
+    rendered text, and user-entered data. Content scripts operate in an
+    \textit{isolated world}: they share the page's DOM but run in a separate
+    JavaScript execution environment, preventing namespace conflicts with the
+    host page's own scripts. Access to privileged browser APIs is restricted;
+    for operations requiring elevated permissions, content scripts must
+    delegate to the service worker via message passing.
+
+    \item \textbf{Popup (Action UI):} A transient HTML page rendered when the
+    user clicks the extension icon in the toolbar. Like the service worker, it
+    has access to privileged browser APIs, but cannot interact directly with
+    the DOM of the currently open web page.
+
+    \item \textbf{Storage:} Extensions persist user data and configuration
+    through the Storage API (\code{chrome.storage}). Because MV3 service
+    workers are ephemeral and do not retain in-memory state between
+    activations, storage becomes the primary mechanism for maintaining
+    continuity across the extension's lifecycle. Available storage scopes
+    include \code{sync} (replicated across the user's devices) and
+    \code{local} (device-specific).
+
+\end{itemize}
+\section{Permission Model}\label{sec:permissionModel}
+
+The browser extension permission model is the fundamental mechanism defining
+the scope of an extension's operations, balancing offered functionality
+against the protection of user data. The model has well-documented structural
+weaknesses: its coarse-grained design frequently violates the security
+principles of least privilege and complete mediation.
+
+\subsection{Declarative Permissions in the Manifest}
+
+Extension security is built on advance declaration of required capabilities,
+presented to the user as permission warnings during installation. The
+\code{manifest.json} file serves as the authoritative blueprint in which the
+developer must explicitly list every resource or API the extension intends to
+access. There are several categories of declarative permissions:
+
+\begin{itemize}
+    \item \textbf{API Permissions:} An array of strings declaring access to
+    specific privileged browser APIs, such as \code{storage}, \code{cookies},
+    or \code{alarms}.
+
+    \item \textbf{Host Permissions:} Define the domains or URL patterns on
+    which the extension may inject scripts and read data --- for example,
+    \code{https://*.google.com/*} or \code{<all_urls>}. In MV3, these have
+    been separated from API permissions to enable more granular control.
+
+    \item \textbf{Optional Permissions:} Requested at runtime rather than at
+    installation, allowing the user to grant access only when a specific
+    feature is activated. This approach aligns with the principle of least
+    privilege and reduces the extension's ambient authority.
+\end{itemize}
+
+\subsection{Implicit Permissions and DOM Access}
+
+One of the most structurally significant aspects of the model is how it
+handles access to the \textbf{Document Object Model (DOM)} of web pages.
+Once an extension has obtained host permissions for a page, its content
+scripts are injected directly into that page's context and gain full,
+unmediated access to the entire HTML tree. This constitutes an implicit
+permission to read and manipulate any data on the page --- including
+sensitive fields such as passwords, Social Security numbers, and payment
+card details --- without requiring the user to grant specific authorization
+for each data type.
+\emptyline
+Although browsers use \textit{isolated worlds} to separate the extension's
+JavaScript execution environment from that of the host page, this boundary
+does not protect the DOM itself. Any data rendered in or entered into the
+page remains visible and accessible to injected content scripts, regardless
+of execution context isolation.
+
+\subsection{Dangerous Permissions}
+
+Some permissions are considered particularly risky because they grant
+capabilities that can be directly abused to exfiltrate data or compromise
+user identity:
+
+\begin{itemize}
+    \item \textbf{\code{cookies}:} Grants read, write, and delete access to
+    browser cookies. It is a primary target for session hijacking attacks,
+    as stolen session cookies allow an attacker to authenticate as the victim
+    without knowing their credentials.
+
+    \item \textbf{\code{tabs}:} Allows managing open tabs, enabling
+    surveillance of the user's navigation history or forced redirects to
+    phishing pages.
+
+    \item \textbf{\code{webRequest} (blocking):} Historically among the most
+    dangerous permissions, allowing real-time interception and modification of
+    arbitrary network traffic. Deprecated in MV3 in favor of
+    \code{declarativeNetRequest}, which evaluates filtering rules internally
+    without exposing request content to extension code.
+
+    \item \textbf{\code{storage}:} Used legitimately to persist extension
+    configuration, but frequently abused as a staging area for exfiltrated
+    data --- for instance, buffering stolen credentials before transmitting
+    them to a remote server.
+
+    \item \textbf{\code{scripting}:} Introduced in MV3, this permission
+    allows dynamic injection of scripts into web pages at runtime. It is
+    considered critical because it expands the extension's reach beyond pages
+    declared at installation time, enabling execution of arbitrary code in
+    contexts the user may not anticipate.
+\end{itemize}
+
+\section{Comparison Between Different Browsers}
+Although the WebExtensions standard aims for cross-browser compatibility,
+each vendor applies distinct isolation models and privilege boundaries that
+materially affect both extension capability and attack surface.\footnote{A complete comparison between the support of JavaScript APIs in different browsers is found in MDN documentation\cite{2025BrowserSupportJavaScript}.}
+
+\subsubsection{Google Chrome / Chromium}
+Chrome, built on the open-source Chromium project and the Blink rendering
+engine\cite{BlinkRenderingEngine}, enforces a strict multi-process architecture in which each extension
+and tab is confined to an OS-level sandbox. Content scripts operate within
+isolated worlds, preventing JavaScript namespace collisions with host pages
+while retaining shared DOM access --- a boundary with well-documented
+exploitation implications discussed in \autoref{sec:sop}.
+\emptyline
+Chrome is the primary driver of MV3, which replaces the blocking
+\code{webRequest} API with the \code{declarativeNetRequest} model.
+This reduces extension visibility into network traffic but also constrains
+legitimate inspection tooling. Chrome's vulnerability patch cadence is among
+the fastest of major browsers, averaging approximately 84 days to public fix
+for critical issues\cite{AppendixBrowserComparison}.
+
+\subsubsection{Mozilla Firefox}
+Firefox (Gecko/SpiderMonkey\cite{GeckoFirefoxSource}) takes a more permissive stance toward extension
+capabilities. Unlike Chrome, it retains indefinite MV2 support and preserves
+the blocking variant of \code{webRequest}, sustaining full network
+interception for extensions.
+\emptyline
+Two security-relevant characteristics distinguish Firefox from Chromium-based
+browsers. First, Site Isolation was introduced later than in Chromium,
+narrowing but not eliminating the historical gap in cross-origin memory
+protections. Second, a documented bug (no.\,1267027)\cite{WebextensionsAffectedFirefox}\cite{1267027MetaPage} can prevent content
+script injection when a host page enforces a strict Content Security Policy,
+producing inconsistent extension behavior across environments.
+
+\subsubsection{Microsoft Edge}\label{sub:edge}
+Edge is built directly on the Chromium codebase and shares Chrome's security
+architecture, sandbox model, and Blink rendering engine. Extension
+compatibility with the Chrome Web Store is complete, though Microsoft
+operates its own parallel distribution channel through Edge Addons.
+\emptyline
+The most security-relevant divergence from Chrome is Edge's extended MV2
+deprecation timeline. Microsoft has signaled a more gradual transition,
+particularly for enterprise content-filtering extensions, a consideration
+relevant to organizations assessing policy exposure across mixed browser
+environments.
+
+\subsubsection{Safari}
+
+Safari (WebKit/JavaScriptCore) presents the most restrictive and least
+transparent extension ecosystem among major desktop browsers. Its
+WebExtensions API surface is the most limited of the four vendors examined\cite{2025BrowserSupportJavaScript}\cite{AppendixBrowserComparison},
+and its security patch latency is notably higher: high-severity
+vulnerabilities average approximately 95 days to resolution, compared to
+roughly 14 days for Blink-based browsers\cite{AppendixBrowserComparison}. Patch frequency is further
+constrained by OS release cycles, in contrast to Chrome and Firefox's
+four-week update cadence.
+\emptyline
+Up until 2024, with the release of iOS 17.4  on iOS and iPadOS\cite{nileane2024AppleReleasesIOS}, Apple mandated the use of the system WebKit engine for all third-party browsers, preventing Chrome and Firefox from running their
+native rendering engines. This uniformly reduced JavaScript execution
+capability and extension functionality across the mobile platform, regardless
+of the browser vendor chosen by the user. Nowadays, browser developers can apply to use an alternative engine, as seen in section 2.5.6 of the Apple Developer guidelines\cite{incAppReviewGuidelines, UsingAlternativeBrowser}.

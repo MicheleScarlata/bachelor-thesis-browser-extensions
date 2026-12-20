@@ -1,0 +1,85 @@
+\documentclass[twoside,openany,a4paper,12pt]{report}
+
+\input{preamble}
+
+\begin{document}
+
+\pagenumbering{roman}
+
+\input{frontmatter/titlepage}
+
+% add an empty page after the title page
+\blankemptypage
+
+%Boris
+\clearpage
+\thispagestyle{empty}
+
+\vspace*{0.2\textheight}
+
+\begin{flushright}
+\textit{
+To my friend Boris,\\
+whose memory continues to inspire me.
+}
+\end{flushright}
+
+\clearpage
+
+\blankemptypage
+
+% Disclaimer page
+\thispagestyle{empty}
+\input{frontmatter/disclaimer}
+
+% add an empty page after the disclaimer page
+\blankemptypage
+
+\chapter*{\Huge Abstract}
+\addcontentsline{toc}{chapter}{Abstract}
+\markboth{Abstract}{Abstract}
+\input{frontmatter/abstract}
+
+\blankemptypage
+
+\tableofcontents
+
+
+\clearpage
+\pagenumbering{arabic}
+
+% Chapter 1: Introduction
+\chapter{Introduction}
+\input{chapters/1_introduction}
+
+% Chapter 2: Background
+\chapter{Background - Web Browsers Architecture}\label{chap:background}
+\input{chapters/2_background}
+
+% Chapter 3: Browsers and extensions
+\chapter{Browser Extensions Architecture and Security Model}\label{chap:browsersAndExtensions}
+\input{chapters/3_browsers_and_extensions}
+
+% Chapter 4: Analysis of the permission model and vulnerabilities
+\chapter{Permission Model Analysis and Vulnerability Assessment}\label{chap:permissionModel}
+\input{chapters/4_analysis}
+
+% Chapter 5: Sperimental results from PoCs
+\chapter{Case Studies}\label{chap:POCs}
+\input{chapters/5_results}
+
+% Chapter 6: Countermeasures and discussion
+\chapter{Mitigation Strategies and Future Improvements}\label{chap:mitigations}
+\input{chapters/6_discussion}
+
+\printbibliography
+
+\listoffigures
+\listoftables
+
+\clearpage
+\chapter*{Acknowledgments}
+\markboth{Acknowledgments}{Acknowledgments}
+\input{acknowledgments}
+
+\end{document}

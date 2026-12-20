@@ -1,0 +1,152 @@
+% ============================================================
+%  beamerthemeunito.sty
+%  Minimal white / black / red Beamer theme for Università
+%  degli Studi di Torino thesis defense presentations.
+%  Includes a bottom progress bar showing position in the deck.
+% ============================================================
+
+\ProvidesPackage{beamerthemeunito}
+
+\RequirePackage{etoolbox}
+\RequirePackage{tikz}
+\usetikzlibrary{calc}
+\RequirePackage{calc}
+\RequirePackage{eso-pic}
+
+% ---------- Colors ----------
+% UniTo red, true black text, white background — nothing else.
+\definecolor{unitored}{HTML}{C8102E}
+\definecolor{unitogray}{HTML}{606060}
+
+\setbeamercolor{normal text}{fg=black,bg=white}
+\setbeamercolor{structure}{fg=unitored}
+\setbeamercolor{title}{fg=black}
+\setbeamercolor{subtitle}{fg=unitogray}
+\setbeamercolor{frametitle}{fg=black,bg=white}
+\setbeamercolor{section in toc}{fg=black}
+\setbeamercolor{footline}{fg=unitogray,bg=white}
+\setbeamercolor{progress bar}{fg=unitored,bg=black!10}
+\setbeamercolor{page number in head/foot}{fg=unitogray}
+\setbeamercolor{itemize item}{fg=unitored}
+\setbeamercolor{itemize subitem}{fg=unitogray}
+\setbeamercolor{block title}{fg=white,bg=unitored}
+\setbeamercolor{block body}{fg=black,bg=black!4}
+
+% ---------- Fonts ----------
+\setbeamerfont{frametitle}{size=\Large,series=\bfseries}
+\setbeamerfont{title}{size=\huge,series=\bfseries}
+\setbeamerfont{subtitle}{size=\large,series=\mdseries}
+\setbeamerfont{footline}{size=\tiny}
+\setbeamerfont{page number in head/foot}{size=\tiny}
+
+% ---------- General appearance ----------
+\setbeamertemplate{navigation symbols}{}
+\setbeamertemplate{itemize items}[circle]
+\setbeamertemplate{enumerate items}[default]
+\beamertemplatenavigationsymbolsempty
+
+\usepackage{lmodern}
+\renewcommand{\familydefault}{\sfdefault}
+
+% Logo file used on the title slide and small mark in the frame corner.
+% Override by redefining \unitologo before \begin{document} if needed.
+\newcommand{\unitologo}{logo_sigillo.png}
+\newcommand{\unitologonotesto}{unito_logo.png}
+
+
+% ---------- Title page ----------
+\setbeamertemplate{title page}{
+  \begin{tikzpicture}[remember picture,overlay]
+    \node[anchor=north] at ([yshift=-0.6cm]current page.north)
+      {\includegraphics[height=2cm]{\unitologonotesto}};
+  \end{tikzpicture}
+  \vspace{2.4cm}
+  \begin{center}
+    {\usebeamerfont{subtitle}\usebeamercolor[fg]{subtitle}\insertsubtitle\par}
+    \vspace{0.4cm}
+    {\usebeamerfont{title}\usebeamercolor[fg]{title}\inserttitle\par}
+    \vspace{1.2cm}
+    {\large\insertauthor\par}
+    \vspace{0.15cm}
+    {\small\usebeamercolor[fg]{subtitle}\insertinstitute\par}
+    \vspace{0.6cm}
+    {\small\usebeamercolor[fg]{subtitle}\insertdate\par}
+  \end{center}
+}
+
+% ---------- Frame title ----------
+\setbeamertemplate{frametitle}{
+  \vspace{0.3cm}
+  \begin{tikzpicture}[remember picture,overlay]
+    \node[anchor=north east,xshift=-0.4cm,yshift=-0.3cm] at (current page.north east)
+      {\includegraphics[height=1.75cm]{\unitologo}};
+  \end{tikzpicture}
+  \usebeamerfont{frametitle}\usebeamercolor[fg]{frametitle}\insertframetitle\par
+  \vspace{-0.15cm}
+  {\color{unitored}\rule{2.2cm}{1.2pt}}
+  \vspace{0.25cm}
+}
+
+% A thin bar spanning the full slide width; the red portion grows
+% proportionally to (current frame number / total frame number).
+% Drawn via AddToShipoutPictureBG rather than inside the footline
+% template: Beamer sizes the footline strip from its tallest box
+% (the colorbox below), and a TikZ picture sharing that template
+% gets silently clipped to near-zero height even with
+% remember picture/overlay. Painting straight onto the page
+% canvas sidesteps that box-sizing issue entirely.
+\AddToShipoutPictureFG{%
+  \ifnum\value{framenumber}>0\relax
+    \begin{tikzpicture}[remember picture,overlay,x=1in,y=1in]
+      \def\barheight{3pt}
+      \coordinate (barstart) at ([yshift=\barheight] current page.south west);
+      \coordinate (barend)   at ([yshift=\barheight] current page.south east);
+      \draw[unitogray!20,line width=\barheight] (barstart) -- (barend);
+      \pgfmathsetmacro{\progressratio}{\value{framenumber}/\inserttotalframenumber}
+      \draw[unitored,line width=\barheight]
+        (barstart) -- ($(barstart)!\progressratio!(barend)$);
+    \end{tikzpicture}%
+  \fi
+}
+
+\setbeamertemplate{footline}{
+  \begin{beamercolorbox}[wd=\paperwidth,ht=2.4ex,dp=1.6ex,leftskip=0.4cm,rightskip=0.4cm]{footline}
+    \usebeamerfont{footline}
+    \insertshorttitle
+    \hfill
+    \insertframenumber\,/\,\inserttotalframenumber
+  \end{beamercolorbox}
+  \vspace{3pt}
+}
+
+% Bar-only variant for plain frames (title slide, dividers, closing):
+% the shipout hook above already draws the bar on every page
+% regardless of footline template, so this only needs to suppress
+% the title/page-number text row.
+\newcommand{\unitoprogressbaronly}{}
+
+% ---------- Plain frames (title slide, dividers, closing) ----------
+% Beamer's [plain] option clears the footline by default. Rather than
+% touching beamer's internal plain-key machinery (fragile across
+% versions), main.tex wraps such frames so the bar-only footline is
+% set locally, e.g.:
+%   {\setbeamertemplate{footline}{\unitoprogressbaronly}
+%    \begin{frame}[plain] ... \end{frame}}
+% The sectionslide environment below does this automatically.
+\newenvironment{sectionslide}[1]{
+  \begingroup
+  \setbeamertemplate{footline}{\unitoprogressbaronly}
+  \begin{frame}[c,plain]
+  \begin{tikzpicture}[remember picture,overlay]
+    \node[anchor=north east,xshift=-0.5cm,yshift=-0.4cm] at (current page.north east)
+      {\includegraphics[height=0.5cm]{\unitologo}};
+  \end{tikzpicture}
+  \begin{center}
+    {\fontsize{32}{38}\selectfont\bfseries\color{black}#1\par}
+  \end{center}
+}{
+  \end{frame}
+  \endgroup
+}
+
+\endinput

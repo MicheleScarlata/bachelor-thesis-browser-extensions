@@ -1,0 +1,55 @@
+\section{Context and motivation}
+Web browser extensions have become a central component of the modern browsing experience. They offer useful functionalities for productivity, security, accessibility, and customization, but also introduce an additional attack surface within an already complex and highly connected environment that handles sensitive data. In this scenario, the permission model plays a crucial role in delineating what an extension can read, modify, or intercept.
+
+The interest in this thesis arises from the need to understand to what extent the authorization models adopted by major browsers are effective in preventing abuse, privilege escalation, and unintended access to private information. The goal is not only to describe these models but also to evaluate their robustness in the context of concrete vulnerabilities and realistic use cases.
+
+
+\section{Related work}
+This section reviews the most relevant academic studies and industry research concerning browser extensions and their security implications. These works provide the theoretical and technical foundation upon which this thesis is built. By examining existing research, it is possible to establish the current state of knowledge in the field and identify persistent security challenges affecting browser extensions, especially Chromium-based ones, and their users.
+\emptyline
+An essential starting point when discussing the modern architecture of web browsers is the work by Barth et al.\cite{barthSecurityArchitectureChromium} from 2008, which introduced architectural principles that have since become widely adopted across modern web browsers.
+An important contribution to understanding the importance of this sector of cybersecurity is the experimental analysis by Nayak et al.\cite{nayak2024ExperimentalSecurityAnalysis}, which conducted a large-scale empirical study involving approximately 160,000 browser extensions and 10,000 websites. The results demonstrated that extensions continue to represent a significant attack surface due to their privileged access to web content and browser APIs, while also evaluating the effectiveness of existing mitigation mechanisms. The research is from 2024, but it still is the most relevant statistical analysis that has been done on the matter.
+The study by Singh et al.\cite{singh2025StudyMaliciousBrowser} was of great help too, categorizing common attack vectors and demonstrating how extensions can be abused for activities such as data theft, user tracking, and unauthorized content manipulation following attack vectors that were utilized by some malicious web extensions between 2013 and 2024.
+\emptyline
+In summary, the studies provide evidence that browser extensions continue to be a relevant security concern, and provide insights into the browser architecture, extension ecosystems, and common attack techniques. But they mainly focus on finding vulnerabilities, analyzing malicious behavior or evaluating extensions at scale, rather than systematically testing the effectiveness of the permission model as a security mechanism in itself. Therefore, a dedicated study of the effectiveness of the current permission models in modern browsers, and particularly in Chromium-based browsers, to prevent privilege abuse and unauthorized access in practical settings is still warranted. This thesis addresses this gap by studying the design and security properties of the current permission model and evaluating its effectiveness through the analysis of representative attack vectors and practical use cases.
+
+\section{Thesis objectives}
+The main objective of this work is to analyze the permission model of browser extensions in major browsers, with particular attention to their implementations and the practical implications for security.
+
+More specifically, the thesis aims to:
+
+\begin{itemize}
+	\item describe the general architecture of browser extensions and their respective authorization mechanisms;
+	\item compare the permission models adopted by different browsers;
+	\item identify recurring risks and vulnerabilities in extensions;
+	\item present proofs-of-concept and experimental cases useful for evaluating the real behavior of browsers;
+	\item discuss countermeasures and best practices for reducing exposure to possible abuses.
+\end{itemize}
+
+
+\section{Methodology and Thesis Structure}
+The analysis follows a mixed approach, combining theoretical and experimental elements. The initial part reconstructs the technical context necessary to understand the functioning of browsers and extensions, with particular attention to isolation mechanisms, declarative permissions, and differences between platforms.
+
+Subsequently, the work delves into known vulnerabilities and abuse scenarios in the literature and practice, before introducing an experimental phase based on the realization of proofs-of-concept and evaluation of their behavior in controlled environments. This combination allows connecting the theoretical framework with the operational consequences of browser design choices.
+
+\section{Summary of Results}
+\label{sec:ch1-summary}
+
+The analysis conducted in this thesis demonstrates that browser extension vulnerabilities are not primarily a consequence of browser implementation flaws, but of structural properties of the permission model itself. The three proof-of-concept extensions developed and tested in \autoref{chap:POCs} confirm that credential harvesting, request interception, and privileged API abuse are all practically viable within the bounds of permissions a legitimate extension might reasonably request — and that in each case the browser behaved exactly as designed.
+
+Two conclusions follow from this. First, the post-permission trust problem identified in \autoref{chap:permissionModel} has no solution within the current paradigm: once a permission is granted, no browser-enforced mechanism constrains how, when, or how often it is exercised, and no amount of developer discipline fully closes that gap for extensions whose legitimate functionality overlaps with what is also exploitable. Second, the MV2-to-MV3 transition represents a meaningful but bounded improvement — it eliminates specific high-value attack classes while leaving the structural conditions that enable others intact.
+\emptyline
+The mitigations and proposals discussed in \autoref{chap:mitigations} are organized around this diagnosis. Improvements achievable within the current paradigm — stricter API privilege reduction, dynamic permission prompts, automated store review, and developer best practices — are evaluated against the specific vulnerabilities demonstrated, with honest assessment of what each can and cannot prevent. The chapter then proposes directions that would require rethinking the paradigm itself: time-limited permissions, granular action-level capability grants, and runtime behavioral auditing. Together, these findings suggest that meaningful progress on extension security depends less on patching individual vulnerabilities and more on revisiting the foundational assumption on how extensions are allowed to operate.
+
+
+
+\section{Chapter Overview}
+The following chapters will guide the reader through the various aspects of browser extension security. 
+
+\begin{itemize}
+	\item \textbf{Chapter 2} provides the necessary technical background on browser architecture and web security principles.
+	\item \textbf{Chapter 3} describes the structure of browser extensions and the permission models adopted by different browsers.
+	\item \textbf{Chapter 4} analyzes relevant vulnerabilities and concrete cases of abuse in browser extensions via known cases.
+	\item \textbf{Chapter 5} presents the experimental results from proofs-of-concept tests demonstrating realistic abuse scenarios.
+	\item \textbf{Chapter 6} discusses possible countermeasures and best practices for users, developers and browser vendors, ultimately proposing future work.
+\end{itemize}

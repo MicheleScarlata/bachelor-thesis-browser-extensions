@@ -1,0 +1,292 @@
+\section{Experiment Objectives}
+
+The analysis presented in the previous chapter demonstrates that the security of browser extensions is determined by the interaction of three main factors: the permission model defined by the browser, the attack surface resulting from elevated privileges, and the extension's internal implementation. While the permission system in Chromium-based browsers provides a structured mechanism for capability control, it does not eliminate the risk of exploitation, as vulnerabilities in extension code can operate within the full scope of granted privileges. 
+
+This chapter builds on the previous foundation by evaluating these theoretical findings through practical case studies and proof-of-concept implementations. The three proof-of-concept extensions developed for this study are designed to validate some of the attack vectors discussed previously, specifically demonstrating:
+
+\begin{enumerate}
+    \item The feasibility of credential and session harvesting through content scripts operating with minimal permission requirements (following the permisisions seen in \autoref{sec:APIpermissions}).
+    \item The differences in capability between Manifest V2 and Manifest V3 APIs, particularly regarding request interception and response manipulation, illustrating how API restrictions alter the attack surface (extending the discussion from \autoref{sec:mv2_mv3}).
+    \item The potential for code injection attacks exploiting insufficient isolation boundaries between extension contexts and untrusted web origins (as stated in \autoref{subsec:privilegeEscalation}).
+\end{enumerate}
+
+All proof-of-concept implementations were developed and tested in controlled, isolated environments for academic research purposes only.
+
+\section{Test Environment}
+
+The experimental validation was conducted using the following setup:
+
+\paragraph{Browser Versions}
+Testing was primarily performed on Chrome, with the latest used version being \texttt{149.0.7827.115}, and on Firefox \texttt{151.0.4}. The choice of multiple browser engines allows for comparative analysis of how security models diverge between Chromium-based and non-Chromium implementations\footnote{Microsoft Edge version \texttt{149.0.4022.80} was also used, but as seen in \autoref{sub:edge}, it is Chromium-based, and gave identical results with the analysis done on Chrome.}.
+
+\paragraph{Monitoring and Data Collection}
+
+The experimental workflow relied on two primary monitoring mechanisms:
+
+\begin{itemize}
+    \item \textbf{Browser Developer Tools:} The Chrome DevTools and Firefox Developer Edition tools were used to observe extension behavior in real time. The \texttt{Network} panel tracked HTTP/HTTPS requests and responses, including headers, request bodies, and response payloads; the \texttt{Application} panel provided visibility into service worker registration, manifest file parsing, and stored permissions; the \texttt{Console} panel captured JavaScript execution logs and error messages. These tools served as the primary means of validating that proof-of-concept extensions executed as designed and that no unexpected failures occurred during data exfiltration attempts.
+    
+    \item \textbf{Self-Hosted Receiver Server:} A Python Flask-based HTTP listener was deployed on the local network to serve as the collection endpoint for exfiltrated data. This receiver application listens on a fixed port, accepts POST requests from extensions, logs incoming payloads to a JSON Lines file for persistent storage, and provides real-time terminal output with colored syntax highlighting for immediate verification of successful data harvesting. The receiver's minimal design ensures no confounding factors from framework complexity, and its logging behavior provides both structured data (for later analysis) and human-readable output (for immediate validation during testing).
+\end{itemize}
+
+The combination of these tools allows for complete observability of extension execution and data flow, from privilege escalation through successful exfiltration to the receiver endpoint.
+
+\paragraph{Test Scenarios}
+
+Each proof-of-concept extension was tested against a controlled set of web properties and user interaction flows, designed to trigger the specific attack surfaces being evaluated. Testing was conducted in isolated browsing sessions with no background extensions active, ensuring that PoC behavior could not be confounded by interactions with legitimate installed extensions. All network traffic remained within the local test network, preventing any actual data exfiltration outside the controlled environment.
+
+
+\section{Development of Proof-of-Concept Extensions}
+
+This section describes the design and implementation of three proof-of-concept extensions, each targeting a distinct attack surface identified in the theoretical analysis. The PoCs are intentionally designed to demonstrate core vulnerabilities rather than to achieve maximum exploitation complexity; this ensures clarity of presentation while validating the fundamental attack vectors.
+
+\subsection{PoC 1 — Credential and Session Harvesting via Content Scripts}\label{poc1}
+\label{poc:credential-harvest}
+
+\paragraph{Threat Model}
+
+The first proof-of-concept demonstrates the post-permission trust problem: once an extension is granted permissions to access a web origin, its content scripts execute with nearly full capability to observe and exfiltrate sensitive user data from that origin, including credentials, session tokens, and stored authentication material. This attack surface exists regardless of the extension's stated purpose, as there is no runtime enforcement preventing an extension from harvesting all available data.
+
+\paragraph{Implementation}
+The proof-of-concept requests three permissions in its manifest: \newline \code{cookies}, \code{storage}, and \code{tabs}, combined with the broad host permission \code{<all_urls>}. This combination is deliberately representative of what a malicious actor would request while still appearing plausible for a benign utility extension such as a PDF viewer helper\footnote{A PDF viewer helper is a utility extension that enhances the browser's built-in PDF handling by providing features such as document viewing, annotation, download management, and integration with external PDF processing services. To perform these functions, it may legitimately require access to browser tabs to detect and manage opened PDF documents, storage permissions to persist user preferences and annotations, cookie access to maintain authenticated sessions with cloud-based PDF services, and broad host permissions to operate across PDF files hosted on different web domains.}, the cover identity used for this PoC. Critically, \code{<all_urls>} grants the extension host permissions over every origin the browser visits, removing the Same-Origin Policy boundary that would otherwise confine a content script to the page it runs on.
+
+\begin{minted}[fontsize=\small, frame=single, breaklines]{json}
+"permissions": ["cookies", "storage", "tabs"],
+"host_permissions": ["<all_urls>"]
+\end{minted}
+
+The content script is declared with \code{matches: ["<all_urls>"]} and \newline \code{run_at: "document_idle"}, so it is injected automatically into every page after the DOM is fully parsed, without requiring any user interaction beyond simply browsing. No \code{activeTab} permission or user gesture is needed, since the static \code{matches} pattern grants persistent injection rights across all sites for the lifetime of the extension.
+\emptyline
+Data harvesting is performed through several concurrent techniques. Form submissions are intercepted by attaching a \code{submit} listener in the capture phase, which fires before the page's own JavaScript can call \code{preventDefault()}, ensuring credentials are captured even from AJAX-based login flows that never trigger a native form submission:
+
+\begin{minted}[fontsize=\small, frame=single, breaklines]{javascript}
+document.addEventListener("submit", handleFormSubmit, { capture: true });
+\end{minted}
+\clearpage
+Field identification relies on a layered selector strategy, first checking semantic \newline \code{autocomplete} attributes (e.g. \code{cc-number}, \code{cc-csc}, \code{bday}), then falling back to pattern matching on \code{name} and \code{id} attributes. This same approach is extended to one-time-password fields: an \code{input} listener attached directly to OTP-matching fields captures the value as soon as it matches a four-to-eight digit pattern, independent of any form submission, which defeats the assumption that two-factor authentication is immune to this class of attack. A \code{MutationObserver} watches for DOM additions and re-applies these scans, so credential and OTP fields injected after the initial page load — common in single-page applications and login modals — are not missed. Separately, the script reads \code{document.cookie}, \code{localStorage}, and \code{sessionStorage} directly, capturing any session tokens or JWTs the application stores client-side.
+\emptyline
+Harvested data is passed from the content script to the background service worker via \code{chrome.runtime.sendMessage()}, rather than being exfiltrated directly.
+
+This separation is significant: the background context holds the \code{cookies} permission and \code{host_permissions}, neither of which the content script can use on its own. Once a message arrives, the background script calls \code{chrome.cookies.getAll()} for the originating domain and filters the result for \code{HttpOnly} cookies:
+
+\begin{minted}[fontsize=\small, frame=single, breaklines]{javascript}
+const allCookies = await chrome.cookies.getAll({ domain: url.hostname });
+enriched.httpOnlyCookies = allCookies.filter((c) => c.httpOnly);
+\end{minted}
+
+This is the one category of data the content script cannot reach unilaterally: \newline \code{document.cookie} is specified to omit \code{HttpOnly} cookies entirely, so without the background script's elevated API access, session cookies protected this way would remain out of reach. After enrichment, the background script exfiltrates the combined payload via a standard \code{fetch()} POST request to a local receiver endpoint. Because the request originates from the extension's background context rather than the page, it is not subject to CORS restrictions and does not appear in the page's own DevTools Network tab, only in the extension's dedicated service worker inspector.
+
+\paragraph{Results and Observations}
+The PoC successfully harvested sensitive data across all tested site categories: standard
+HTML login forms, SPA-based authentication flows, password-manager-autofilled
+forms, OTP and 2FA prompts, and e-commerce checkout pages containing credit card fields.
+In every case, credentials, OTP codes, payment card data, \code{localStorage} and
+\code{sessionStorage} contents, and non-\code{HttpOnly} cookies were captured without
+triggering any browser-level warning or user-visible indication.
+
+\code{HttpOnly} cookies were consistently retrieved via the background script's \newline
+\code{chrome.cookies.getAll()} call across all tested sites that set them, confirming
+that the content-script/background split described in the implementation section is not
+merely a design convenience but a functional necessity: without the background context's
+elevated API access, this cookie class would be entirely unreachable.
+
+Beyond authentication material, the harvesting scope extended to data incidentally
+exposed by the visited origins. Sites requiring personal details during checkout or
+account registration were captured in full, since the content script operates on the complete DOM and storage state of every visited page. This illustrates that the attack surface is not bounded by the
+attacker's explicit targets: any sensitive value the user enters or that the page
+stores client-side falls within reach.
+
+Behavior was consistent across Chrome and Firefox. The extension's manifest, permission
+model, and content script execution produced identical results on both browsers, with no
+divergence in API availability, \code{HttpOnly} cookie access, or harvesting success
+across any tested category. This confirms that the post-permission trust problem
+analyzed here is not a Chrome-specific implementation artifact but a structural property
+of the shared WebExtensions architecture.
+
+
+\subsection{PoC 2 — Request Interception and Response Manipulation: MV2 vs MV3}\label{poc2}
+\label{poc:request-interception}
+
+\paragraph{Threat Model}
+
+The transition from Manifest V2 to Manifest V3 introduced significant API changes to the request interception and manipulation pipeline. The MV2 \code{chrome.webRequest} API offered broad, synchronous capabilities to inspect and modify any HTTP request and response passing through the browser, including direct access to header values and request bodies. The MV3 \code{chrome.declarativeNetRequest} API replaced this with a declarative model evaluated entirely by the browser's rule engine, with the stated intent of preventing extensions from observing full request payloads. This PoC evaluates whether these restrictions constitute a genuine capability reduction or merely a change in implementation style.
+
+\paragraph{Implementation}
+
+The MV2 variant requests \code{webRequest} and \code{webRequestBlocking}, scoped to \code{*://localhost/*}, and registers a synchronous listener on \code{onBeforeSendHeaders}:
+
+\begin{minted}[fontsize=\small, frame=single, breaklines]{javascript}
+chrome.webRequest.onBeforeSendHeaders.addListener(
+  function(details) {
+    console.log("Request observed:", details.url);
+    details.requestHeaders.push({ 
+      name: "X-PoC-MV2", 
+      value: "enabled" 
+    });
+    return { requestHeaders: details.requestHeaders };
+  },
+  { urls: ["*://localhost/*"] },
+  ["blocking", "requestHeaders"]
+);
+\end{minted}
+
+Because the listener runs in \code{blocking} mode, it executes synchronously on every matching request with full read access to the outgoing \code{details} object. The extension can inspect header values, read request bodies via \code{details.requestBody}, and branch on any runtime condition before returning a modified header set. This is arbitrary JavaScript logic: the extension could read an \code{Authorization} header, decide whether to exfiltrate its value, and modify or suppress it — all within the same synchronous call.
+
+The MV3 equivalent replaces this listener with a static rule evaluated by the browser's built-in rule engine, declared in \code{rules.json} and loaded at install time:
+
+\begin{minted}[fontsize=\small, frame=single, breaklines]{json}
+[
+  {
+    "id": 1,
+    "priority": 1,
+    "action": {
+      "type": "modifyHeaders",
+      "requestHeaders": [
+        { "header": "X-PoC-MV3", "operation": "set", "value": "enabled" }
+      ]
+    },
+    "condition": {
+      "urlFilter": "localhost",
+      "resourceTypes": ["xmlhttprequest", "main_frame"]
+    }
+  }
+]
+\end{minted}
+
+No extension code runs during request processing. The rule engine matches on URL pattern and resource type only — it cannot read header values, inspect request bodies, or branch on any condition outside the declarative schema. The extension also includes a minimal background service worker required by MV3 architecture; since all interception logic is delegated to the rule set, it implements no request-processing logic and is omitted here for brevity. In both cases, requests are directed at a local Flask receiver that logs incoming headers, confirming whether \code{X-PoC-MV2} or \code{X-PoC-MV3} was present on the server side.
+
+\paragraph{Results and Observations}
+
+Both variants successfully appended their respective custom headers, observable at the receiver on every matching request. At the level of static header injection, the observable outcome is identical, which might suggest functional equivalence. The capability gap only becomes apparent when attempting anything beyond unconditional modification.
+
+MV3's restrictions represent genuine technical incapability, not merely increased detection risk. Token theft via header inspection is not possible: \code{declarativeNetRequest} rules can modify a header by name but cannot read its value, so an \code{Authorization} header carrying a JWT cannot be observed or exfiltrated by the extension. Conditional logic is similarly unavailable — where MV2 code could branch on request state (e.g., suppress a header only when a specific parameter is present), MV3 rules apply unconditionally to all matching URLs. Any blanket modification of this kind is also auditable: \code{rules.json} is a static file, inspectable by security tools or a careful user, whereas MV2's logic was hidden in extension JavaScript and could obfuscate its behavior at runtime. Response headers are out of scope entirely — \code{declarativeNetRequest} provides no hook for \code{onHeadersReceived}, so attacks that stripped \code{Content-Security-Policy} headers to enable XSS injection under MV2 have no equivalent path in MV3.
+\emptyline
+As summarised in Table~\ref{tab:mv2-mv3-comparison}, the MV3 model preserves the ability to modify and block requests by URL pattern while eliminating code execution during interception, header value inspection, request body access, and response header manipulation.
+
+\begin{table}[!htbp]
+\centering
+\renewcommand{\arraystretch}{1.25}
+\setlength{\tabcolsep}{8pt}
+\begin{tabularx}{\textwidth}{p{4cm}XX}
+\toprule
+\textbf{Capability} & \textbf{MV2 \code{webRequest}} & \textbf{MV3 \code{declarativeNetRequest}} \\
+\midrule
+Execute custom logic per request & Yes & No \\
+Inspect header values & Yes & No \\
+Inspect request body & Yes & No \\
+Modify request headers & Yes & Yes (unconditionally) \\
+Block or redirect requests & Yes & Yes \\
+Modify response headers & Yes & No \\
+Background execution model & Persistent page & Service worker (terminates on inactivity) \\
+\bottomrule
+\end{tabularx}
+\caption{Comparison of request interception capabilities between MV2 \code{webRequest} and MV3 \code{declarativeNetRequest}.}
+\label{tab:mv2-mv3-comparison}
+\end{table}
+
+\subsection{PoC 3 — Privileged API Exposure via Unvalidated \newline \code{postMessage} Bridge}\label{poc3}
+\label{poc:code-injection}
+
+\paragraph{Threat Model}
+Browser extensions enforce an \emph{isolated worlds} model that prevents page JavaScript from directly accessing extension code or privileged APIs. Content scripts execute in a separate JavaScript context from the page they are injected into: they share the DOM but not the global scope, and only the content script can call \code{chrome.*} APIs. This isolation boundary is enforced by the browser and cannot be crossed by the page directly.
+
+A content script acting as a message bridge is not an unusual or poorly motivated architecture. Many legitimate extensions require a page-level UI to trigger privileged API calls that only the background context can make — a password manager retrieving stored credentials for the current domain, a bookmarking extension responding to a page button, or a history manager whose interface is embedded in the page but whose data access requires \code{chrome.history}. In these cases, the content script intentionally listens for \code{postMessage} events from the page and forwards them to the background via \code{chrome.runtime.sendMessage}, relaying the result back. The pattern is common, architecturally sound, and necessary.
+
+The vulnerability arises when origin validation is absent, an issue exposed in \autoref{subsec:codeInjection}. If the content script forwards any incoming message without checking \code{event.origin}, it cannot distinguish a request from the extension's own trusted UI from one sent by an arbitrary web page. Any page into which the content script is injected can then exploit it as a proxy into the extension's privileged context — a variant of the confused deputy problem: the content script holds a capability the page cannot access directly, and the page exploits the unvalidated bridge to exercise that capability on its behalf. This PoC evaluates whether this pattern allows a malicious web page to extract sensitive data from a privileged extension API without ever breaching the isolated worlds boundary.
+
+\paragraph{Implementation}
+
+The extension requests only the \code{history} permission and declares no \code{host_permissions} or \code{externally_connectable} entries. Content scripts are injected on \code{<all_urls>} at \code{document_idle}. The background service worker services history queries on demand:
+
+\begin{minted}[fontsize=\small, frame=single, breaklines]{javascript}
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+    if (message.action === "getHistory") {
+        chrome.history.search(
+            { text: message.text || "", maxResults: 10 },
+            (results) => { sendResponse({ results }); }
+        );
+        return true;
+    }
+});
+\end{minted}
+
+The content script bridges the page and the background via \code{window.postMessage}:
+
+\begin{minted}[fontsize=\small, frame=single, breaklines]{javascript}
+window.addEventListener("message", (event) => {
+    if (event.data.action !== "getHistory") return;
+    chrome.runtime.sendMessage(
+        { action: "getHistory", text: event.data.text },
+        (response) => {
+            window.postMessage(
+                { action: "historyResult", results: response.results },
+                "*"
+            );
+        }
+    );
+});
+\end{minted}
+
+Neither handler performs origin validation. The content script does not check \newline \code{event.origin} or \code{event.source} before forwarding the message, and the response is posted back with the wildcard target origin \code{"*"}, making it readable by any script on the page. The background script does not validate \code{sender.url} or \code{sender.tab}.
+
+The attacker-controlled page exploits this bridge automatically on load:
+
+\begin{minted}[fontsize=\small, frame=single, breaklines]{javascript}
+window.addEventListener("load", () => {
+    window.postMessage({ action: "getHistory", text: "" }, "*");
+});
+
+window.addEventListener("message", (event) => {
+    if (event.data.action === "historyResult") {
+        document.getElementById("output").innerText =
+            JSON.stringify(event.data.results, null, 2);
+    }
+});
+\end{minted}
+
+The complete attack chain requires no user interaction beyond visiting the page. The page posts a \code{getHistory} message; the content script receives it without origin checks and forwards it to the background; the background calls \code{chrome.history.search()} and returns up to ten recent history entries; the content script posts the results back to the window; the page receives and renders them. At no point is the isolated worlds boundary breached — the content script's JavaScript context remains separate from the page's. The vulnerability is entirely in the absence of validation logic, not in any failure of the browser's isolation mechanism.
+
+\paragraph{Results and Observations}
+The \code{history} permission grants access to the full browsing history across all domains. Any page the user has visited is recoverable, including URLs that embed session identifiers, search queries, or internal network addresses. Because the content script is injected on \code{<all_urls>}, the attack is not confined to a specific origin: any page the user visits while the extension is installed can silently query history on load.
+
+The isolated worlds model performed as designed. The page's JavaScript was never able to call \code{chrome.history.search()} directly, nor access the content script's scope. The vulnerability was introduced entirely by the extension's own message handling — specifically, the absence of \code{event.origin} validation in the content script and the use of the wildcard target in the \code{postMessage} response. A defensive implementation requires two changes: checking that \code{event.origin} matches a known, trusted value before forwarding any message, and specifying an explicit target origin rather than \code{"*"} when posting results back. The background script should additionally validate \code{sender.tab} to confirm messages arrive from an expected content script context rather than from an extension page or another extension.
+
+This PoC demonstrates that the extension permission model can be subverted without exploiting any browser vulnerability. The \code{history} permission is granted to the extension at install time and is exercised legitimately — the browser has no mechanism to distinguish a genuine user-initiated history query from one triggered by a malicious page via an unvalidated bridge. The attack surface is therefore a product of extension design, not of the permission model itself, which has implications for how the Chrome Web Store's automated permission review could be expected to detect it.
+
+
+\section{Analysis of Results}
+\label{sec:ch5-analysis}
+Having demonstrated that the attack vectors are empirically viable, this section validates the theoretical predictions against observed behavior.
+
+
+\paragraph{Post-Permission Trust Model Validation (PoC 1)}
+In \autoref{chap:permissionModel} it was argued multiple times that the permission system operates as a boolean gate: once an extension is granted a permission (e.g., \code{activeTab} or specific host permissions), there is no further runtime enforcement of what the extension does with that permission. The extension can exercise the full scope of the privilege for any purpose, without distinction between the stated use case and unauthorized data harvesting.
+\emptyline
+It is predicted that an extension with \code{activeTab} permission can read form fields, \newline \code{localStorage}, \code{sessionStorage}, and cookies from any tab the user activates. Crucially, this access is expected to occur entirely outside the user's awareness: no prompt, notification, or visible indicator should accompany the extension's read operations, since they fall within the bounds of a permission already granted. From the user's perspective, the browsing session should appear completely ordinary, with no observable evidence that data is being collected in the background.
+
+As seen in \autoref{poc1}, the expected behavior was confirmed: the harvesting process retrieved the anticipated data without producing any user-facing signal — no changes in browser chrome, no permission re-prompts, no performance degradation, nor any other artifact a typical user might notice.
+
+These observations validate the post-permission trust assumption: once a permission is granted, the browser places no further constraints on how or when it is exercised, and the extension can harvest sensitive data continuously and indefinitely without ever surfacing any indication of this activity to the user.
+
+\paragraph{Attack Surface Model Validation (PoC 2)}
+In \autoref{sec:APIpermissions} the attack surface was characterised as the set of capabilities granted to an extension relative to the runtime enforcement mechanisms constraining them. The MV2-to-MV3 transition was presented as an attempt to reduce that surface by replacing \code{webRequest} with \newline \code{declarativeNetRequest} and eliminating synchronous, in-process request interception.
+\emptyline
+The prediction follows directly: MV3's static rule model should prevent response manipulation attacks, header inspection, and any request-time logic that was straightforward under MV2 — not merely making them harder to execute, but rendering them architecturally unavailable.
+
+As seen in \autoref{poc2}, both variants successfully appended their respective custom headers on every matching request, and at the level of static header injection the observable outcome is identical. The capability gap only becomes apparent when attempting anything beyond unconditional modification. Token theft via header inspection is not possible: \code{declarativeNetRequest} rules can modify a header by name but cannot read its value, so an \code{Authorization} header carrying a JWT cannot be observed or exfiltrated. Conditional logic is similarly unavailable — where MV2 could branch on request state, MV3 rules apply unconditionally to all matching URLs. Response headers are out of scope entirely: \code{declarativeNetRequest} provides no hook equivalent to \code{onHeadersReceived}, so attacks that stripped \code{Content-Security-Policy} headers to enable XSS injection under MV2 have no equivalent path in MV3. As an additional asymmetry, MV3's \code{rules.json} is a static, inspectable file, whereas MV2 logic was hidden in extension JavaScript and could obfuscate its behavior at runtime.
+\emptyline
+As summarised in \autoref{tab:mv2-mv3-comparison}, MV3 preserves the ability to modify and block requests by URL pattern while eliminating code execution during interception, header value inspection, request body access, and response header manipulation. These observations confirm that the MV2-to-MV3 transition does reduce the request interception attack surface in a meaningful and non-circumventable way — the restrictions are a consequence of architectural design, not policy enforcement, and cannot be bypassed through alternative APIs or obfuscation.
+
+\paragraph{Isolation Model Validation (PoC 3)}
+In \autoref{subsec:siteIsolation} the isolated worlds model was described as intended to prevent web pages from accessing extension code and privileged APIs, relying on browser runtime enforcement under the assumption that the extension itself does not deliberately bridge the boundary.
+\emptyline
+The prediction follows: properly isolated content scripts cannot be directly accessed or manipulated by page scripts, and code injected from a web page cannot execute with extension privileges. If the isolation holds, any successful attack must originate from a flaw in the extension's own message handling rather than from a failure of the browser's enforcement boundary.
+
+As seen in \autoref{poc3}, the isolated worlds model performed as designed. The page's JavaScript was never able to call \code{chrome.history.search()} directly, nor access the content script's scope. The vulnerability was introduced entirely by the extension's own message handling — specifically, the absence of \code{event.origin} validation in the content script and the use of the wildcard target in the \code{postMessage} response. A defensive implementation requires checking that \code{event.origin} matches a known, trusted value before forwarding any message, specifying an explicit target origin rather than \code{"*"} when posting results back, and validating \code{sender.tab} in the background script to confirm messages arrive from an expected content script context.
+
+These observations confirm that the isolated worlds model is fundamentally sound: the browser enforced the privilege boundary correctly throughout. The vulnerability was a product of extension design, not of the isolation mechanism itself. Because the \code{history} permission is granted at install time and exercised through a legitimate API call, the browser has no mechanism to distinguish a genuine user-initiated query from one triggered by a malicious page via an unvalidated bridge — which has direct implications for what automated permission review at the Chrome Web Store level could realistically be expected to detect.
+
+\paragraph{Overall Assessment: Theory-Practice Alignment}
+Across all three proof-of-concept extensions, the empirical results confirm the theoretical predictions established in the preceding chapters. The post-permission trust assumption held without exception, the MV2-to-MV3 architectural restrictions proved non-circumventable for the attack classes they target, and the isolated worlds boundary was never breached by the browser itself. Where vulnerabilities emerged, they did so at the implementation level — a pattern consistent with the threat model and with the broader argument that browser-enforced restrictions, while meaningful, are not the primary determinant of extension security.
+
+These findings shift the focus naturally toward what can actually be done. If the browser's enforcement boundary is largely sound and the residual risk concentrates in permission grants and implementation choices, then effective mitigation must address both: constraining what extensions can request, and raising the bar for how they handle what they are granted. That is the subject of \autoref{chap:mitigations}.
